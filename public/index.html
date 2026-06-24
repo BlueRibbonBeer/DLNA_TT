@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DLNA Test DMR & Downloader</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/socket.io/socket.io.js"></script>
+  <style>
+    body {
+      background-color: #f3f4f6;
+    }
+  </style>
+</head>
+<body class="min-h-screen text-gray-800">
+  <header class="bg-indigo-600 text-white shadow-md py-4 px-6 mb-8">
+    <div class="max-w-6xl mx-auto flex flex-col md:flex-row md:items-center justify-between">
+      <div>
+        <h1 class="text-2xl font-bold">DLNA Receiver & Downloader</h1>
+        <p class="text-sm opacity-90">Test DLNA stream casting and download locally</p>
+      </div>
+      <div class="mt-4 md:mt-0 bg-indigo-700 rounded-lg px-4 py-2 text-sm font-mono">
+        Server IP: <span id="server-ip">Loading...</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-6xl mx-auto px-4 pb-12">
+    <!-- Push Notifications Toast -->
+    <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2"></div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+      <!-- Status Card -->
+      <div class="lg:col-span-1 flex flex-col gap-6">
+        <div class="bg-white rounded-xl shadow p-6">
+          <h2 class="text-lg font-bold mb-4 flex items-center gap-2">
+            <span class="w-3 h-3 bg-green-500 rounded-full animate-ping"></span>
+            Current DLNA State
+          </h2>
+          
+          <div class="space-y-4">
+            <div>
+              <label class="text-xs text-gray-400 font-bold uppercase">Status</label>
+              <div id="media-status" class="text-xl font-black text-indigo-600">STOPPED</div>
+            </div>
+            <div>
+              <label class="text-xs text-gray-400 font-bold uppercase">Current Media Title</label>
+              <div id="media-title" class="text-md font-semibold text-gray-700 break-all">No media loaded</div>
+            </div>
+            <div>
+              <label class="text-xs text-gray-400 font-bold uppercase">Source URL</label>
+              <div id="media-url" class="text-xs font-mono text-gray-500 break-all select-all hover:bg-gray-50 p-1 rounded border border-gray-100 cursor-pointer">
+                -
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="bg-white rounded-xl shadow p-6">
+          <h2 class="text-lg font-bold mb-3">Controls</h2>
+          <button id="btn-clear" class="w-full bg-red-500 hover:bg-red-600 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 shadow-sm">
+            Clear Pending Tasks
+          </button>
+        </div>
+
+        <div id="local-player-card" class="bg-white rounded-xl shadow p-6 hidden">
+          <h2 class="text-lg font-bold mb-3 flex items-center gap-2 text-green-600">
+            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+              <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3" />
+            </svg>
+            Local Player
+          </h2>
+          <div class="text-xs font-semibold text-gray-700 truncate" id="local-player-title">No file loaded</div>
+          <audio id="local-audio" controls class="w-full mt-3 hidden"></audio>
+          <video id="local-video" controls class="w-full rounded-lg mt-3 hidden bg-black aspect-video"></video>
+        </div>
+      </div>
+
+      <!-- Queue and Progress -->
+      <div class="lg:col-span-2 bg-white rounded-xl shadow p-6 min-h-[400px]">
+        <div class="flex items-center justify-between mb-6">
+          <h2 class="text-lg font-bold">Download Queue</h2>
+          <span id="queue-count" class="bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-0.5 rounded-full">0 Tasks</span>
+        </div>
+
+        <div id="queue-empty" class="text-center py-20 text-gray-400">
+          <svg class="mx-auto h-12 w-12 text-gray-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M9 19l3 3m0 0l3-3m-3 3V10" />
+          </svg>
+          <p class="mt-4 text-sm">No download tasks yet. Push audio/video from your mobile phone!</p>
+        </div>
+
+        <div id="queue-list" class="space-y-4 hidden">
+          <!-- Templates generated dynamically -->
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const socket = io();
+
+    // Display current server IP
+    document.getElementById('server-ip').textContent = window.location.host;
+
+    // Toast logic
+    function showToast(title, message) {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      toast.className = 'bg-gray-800 text-white rounded-lg shadow-lg p-4 max-w-sm transition-all duration-300 transform translate-y-2 opacity-0 flex flex-col';
+      toast.innerHTML = `
+        <div class="font-bold text-sm text-yellow-400">${title}</div>
+        <div class="text-xs mt-1 text-gray-200 truncate">${message}</div>
+      `;
+      container.appendChild(toast);
+      
+      // Animate in
+      setTimeout(() => {
+        toast.classList.remove('translate-y-2', 'opacity-0');
+      }, 50);
+
+      // Animate out and remove
+      setTimeout(() => {
+        toast.classList.add('translate-y-2', 'opacity-0');
+        setTimeout(() => {
+          toast.remove();
+        }, 300);
+      }, 5000);
+    }
+
+    // Controls
+    document.getElementById('btn-clear').addEventListener('click', () => {
+      socket.emit('clear-queue');
+    });
+
+    // Listen to push notification
+    socket.on('push-received', (data) => {
+      showToast('DLNA Push Received', data.title);
+    });
+
+    // Listen to media state
+    socket.on('media-state', (data) => {
+      document.getElementById('media-status').textContent = data.state;
+      document.getElementById('media-title').textContent = data.title || 'Unknown Media';
+      document.getElementById('media-url').textContent = data.uri || '-';
+
+      const statusEl = document.getElementById('media-status');
+      statusEl.className = 'text-xl font-black ';
+      if (data.state === 'PLAYING') {
+        statusEl.classList.add('text-green-600');
+      } else if (data.state === 'PAUSED_PLAYBACK') {
+        statusEl.classList.add('text-yellow-600');
+      } else {
+        statusEl.classList.add('text-indigo-600');
+      }
+    });
+
+    // Format bytes utility
+    function formatBytes(bytes, decimals = 2) {
+      if (bytes === 0) return '0 Bytes';
+      const k = 1024;
+      const dm = decimals < 0 ? 0 : decimals;
+      const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
+      const i = Math.floor(Math.log(bytes) / Math.log(k));
+      return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
+    }
+
+    // Listen to queue updates
+    socket.on('tasks', (tasks) => {
+      const emptyEl = document.getElementById('queue-empty');
+      const listEl = document.getElementById('queue-list');
+      const countEl = document.getElementById('queue-count');
+
+      countEl.textContent = `${tasks.length} Tasks`;
+
+      if (tasks.length === 0) {
+        emptyEl.classList.remove('hidden');
+        listEl.classList.add('hidden');
+        return;
+      }
+
+      emptyEl.classList.add('hidden');
+      listEl.classList.remove('hidden');
+
+      listEl.innerHTML = [...tasks].reverse().map(task => {
+        let statusBadge = '';
+        let progressBg = 'bg-indigo-600';
+        
+        switch(task.status) {
+          case 'pending':
+            statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-gray-100 text-gray-600 rounded">Pending</span>';
+            break;
+          case 'downloading':
+            statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-blue-100 text-blue-700 rounded animate-pulse">Downloading</span>';
+            break;
+          case 'paused':
+            statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-yellow-100 text-yellow-700 rounded">Paused</span>';
+            progressBg = 'bg-yellow-500';
+            break;
+          case 'completed':
+            statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-green-100 text-green-700 rounded">Completed</span>';
+            progressBg = 'bg-green-500';
+            break;
+          case 'failed':
+            statusBadge = `<span class="px-1.5 py-0.5 text-[10px] font-medium bg-red-100 text-red-700 rounded" title="${task.error || ''}">Failed</span>`;
+            progressBg = 'bg-red-500';
+            break;
+        }
+
+        const sizeText = task.totalBytes > 0 
+          ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)}`
+          : `${formatBytes(task.downloadedBytes)}`;
+
+        const errorDiv = task.status === 'failed' && task.error 
+          ? `<div class="text-[10px] text-red-500 font-mono border-t border-red-100 pt-1 mt-0.5">${task.error}</div>`
+          : '';
+
+        let actionButtons = '';
+        if (task.status === 'downloading' || task.status === 'pending') {
+          actionButtons += `<button onclick="pauseTask('${task.id}')" class="text-indigo-600 hover:text-indigo-800 font-medium">Pause</button>`;
+        } else if (task.status === 'paused') {
+          actionButtons += `<button onclick="resumeTask('${task.id}')" class="text-green-600 hover:text-green-800 font-medium">Resume</button>`;
+        } else if (task.status === 'completed') {
+          actionButtons += `<button onclick="playLocalFile('${encodeURIComponent(task.filename)}')" class="text-green-600 hover:text-green-800 font-medium mr-1">Play</button>`;
+        }
+        actionButtons += `<button onclick="removeTask('${task.id}')" class="text-red-500 hover:text-red-700 font-medium ml-2">Remove</button>`;
+
+        return `
+          <div class="border border-gray-200 rounded-lg p-2.5 bg-gray-50 flex flex-col gap-1.5 transition duration-150">
+            <div class="flex justify-between items-center text-xs">
+              <div class="font-semibold text-gray-800 truncate flex-1 mr-4" title="${task.filename}">${task.filename}</div>
+              <div class="shrink-0 flex items-center gap-2">
+                ${statusBadge}
+                <span class="text-gray-500 font-mono text-[11px]">${sizeText}</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-3">
+              <div class="flex-1 bg-gray-200 rounded-full h-1.5">
+                <div class="${progressBg} h-1.5 rounded-full transition-all duration-300" style="width: ${task.progress}%"></div>
+              </div>
+              <span class="text-[11px] font-bold shrink-0 w-8 text-right font-mono">${task.progress}%</span>
+            </div>
+            <div class="flex justify-between items-center text-[10px] text-gray-400">
+              <span class="truncate max-w-[50%] font-mono" title="${task.url}">${task.url}</span>
+              <div class="flex items-center gap-2">
+                <span>${new Date(task.addedAt).toLocaleTimeString()}</span>
+                <span class="text-gray-300">|</span>
+                <div class="flex gap-1">${actionButtons}</div>
+              </div>
+            </div>
+            ${errorDiv}
+          </div>
+        `;
+      }).join('');
+    });
+
+    // Task Actions
+    window.pauseTask = function(id) {
+      socket.emit('pause-task', id);
+    };
+    window.resumeTask = function(id) {
+      socket.emit('resume-task', id);
+    };
+    window.removeTask = function(id) {
+      if (confirm('Are you sure you want to remove this task?')) {
+        socket.emit('remove-task', id);
+      }
+    };
+    window.playLocalFile = function(encodedFilename) {
+      const filename = decodeURIComponent(encodedFilename);
+      const mediaUrl = `/media/${encodeURIComponent(filename)}`;
+      
+      const playerCard = document.getElementById('local-player-card');
+      const playerTitle = document.getElementById('local-player-title');
+      const audioEl = document.getElementById('local-audio');
+      const videoEl = document.getElementById('local-video');
+      
+      playerCard.classList.remove('hidden');
+      playerTitle.textContent = filename;
+      
+      const isVideo = filename.toLowerCase().endsWith('.mp4') || 
+                      filename.toLowerCase().endsWith('.mkv') || 
+                      filename.toLowerCase().endsWith('.webm') ||
+                      filename.toLowerCase().endsWith('.mov') ||
+                      filename.toLowerCase().endsWith('.avi');
+                      
+      if (isVideo) {
+        audioEl.classList.add('hidden');
+        audioEl.pause();
+        
+        videoEl.src = mediaUrl;
+        videoEl.classList.remove('hidden');
+        videoEl.play().catch(e => console.log('Auto play video failed:', e));
+      } else {
+        videoEl.classList.add('hidden');
+        videoEl.pause();
+        
+        audioEl.src = mediaUrl;
+        audioEl.classList.remove('hidden');
+        audioEl.play().catch(e => console.log('Auto play audio failed:', e));
+      }
+    };
+  </script>
+</body>
+</html>
