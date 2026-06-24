@@ -1,10 +1,11 @@
 export function getDescriptionXml(ip: string, port: number, uuid: string): string {
-  return `<?xml version="1.0" encoding="utf-8"?>
+    return `<?xml version="1.0" encoding="utf-8"?>
 <root xmlns="urn:schemas-upnp-org:device-1-0" xmlns:dlna="urn:schemas-dlna-org:device-1-0">
   <specVersion>
     <major>1</major>
     <minor>0</minor>
   </specVersion>
+  <URLBase>http://${ip}:${port}/</URLBase>
   <device>
     <deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType>
     <friendlyName>DLNA TT</friendlyName>
@@ -182,6 +183,26 @@ export const AVTransportXml = `<?xml version="1.0" encoding="utf-8"?>
         </argument>
       </argumentList>
     </action>
+    <action>
+      <name>Seek</name>
+      <argumentList>
+        <argument>
+          <name>InstanceID</name>
+          <direction>in</direction>
+          <relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable>
+        </argument>
+        <argument>
+          <name>Unit</name>
+          <direction>in</direction>
+          <relatedStateVariable>A_ARG_TYPE_SeekMode</relatedStateVariable>
+        </argument>
+        <argument>
+          <name>Target</name>
+          <direction>in</direction>
+          <relatedStateVariable>A_ARG_TYPE_SeekTarget</relatedStateVariable>
+        </argument>
+      </argumentList>
+    </action>
   </actionList>
   <serviceStateTable>
     <stateVariable sendEvents="no">
@@ -261,6 +282,14 @@ export const AVTransportXml = `<?xml version="1.0" encoding="utf-8"?>
     <stateVariable sendEvents="no">
       <name>A_ARG_TYPE_InstanceID</name>
       <dataType>ui4</dataType>
+    </stateVariable>
+    <stateVariable sendEvents="no">
+      <name>A_ARG_TYPE_SeekMode</name>
+      <dataType>string</dataType>
+    </stateVariable>
+    <stateVariable sendEvents="no">
+      <name>A_ARG_TYPE_SeekTarget</name>
+      <dataType>string</dataType>
     </stateVariable>
   </serviceStateTable>
 </scpd>`;

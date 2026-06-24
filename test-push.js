@@ -27,7 +27,7 @@ function sendPush(uri, title, creator) {
       let data = '';
       res.on('data', chunk => { data += chunk; });
       res.on('end', () => {
-        console.log(`[Test Client] Push Response: ${title} - Status: ${res.statusCode}`);
+        console.log(`[Test Client] Push Response: ${title} (${creator}) - Status: ${res.statusCode}`);
         resolve();
       });
     });
@@ -44,14 +44,19 @@ function sendPush(uri, title, creator) {
 
 async function runTests() {
   const testAudioUrl = 'https://www.w3schools.com/html/horse.mp3';
+  const title = '同名歌手去重测试';
 
-  console.log('\n--- Sending 3 DLNA Pushes concurrently ---');
-  // Send 3 requests in parallel
-  await Promise.all([
-    sendPush(testAudioUrl + '?t=1', '并发测试音频_1', '歌手一'),
-    sendPush(testAudioUrl + '?t=2', '并发测试音频_2', '歌手二'),
-    sendPush(testAudioUrl + '?t=3', '并发测试音频_3', '歌手三')
-  ]);
+  console.log('\n--- 1. Push: new track "歌手A" (Should download) ---');
+  await sendPush(testAudioUrl + '?t=dedup1', title, '歌手A');
+  await new Promise(r => setTimeout(r, 4000)); // wait download
+
+  console.log('\n--- 2. Push: same track "歌手A" again (Should SKIP download) ---');
+  await sendPush(testAudioUrl + '?t=dedup2', title, '歌手A');
+  await new Promise(r => setTimeout(r, 2000));
+
+  console.log('\n--- 3. Push: same name but "歌手B" (Should DOWNLOAD under renamed "歌手B - ...") ---');
+  await sendPush(testAudioUrl + '?t=dedup3', title, '歌手B');
+  await new Promise(r => setTimeout(r, 4000));
 }
 
 runTests().catch(console.error);
