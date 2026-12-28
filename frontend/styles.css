@@ -524,6 +524,7 @@ input:checked + .switch-track::after { transform: translateX(16px); }
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
   min-width: 0;
   overflow: hidden;
   transition: all 150ms ease;
