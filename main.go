@@ -24,6 +24,12 @@ func main() {
 		MinWidth:          900,
 		MinHeight:         620,
 		HideWindowOnClose: true,
+		SingleInstanceLock: &options.SingleInstanceLock{
+			UniqueId: "dlna_tt-f47ac10b-58cc-4372-a567-0e02b2c3d479",
+			OnSecondInstanceLaunch: func(secondInstanceData options.SecondInstanceData) {
+				app.showWindow()
+			},
+		},
 		AssetServer: &assetserver.Options{
 			Assets: assets,
 		},
