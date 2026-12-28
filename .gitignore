@@ -1,6 +1,7 @@
 node_modules/
 dist/
 build/bin/
+frontend/wailsjs/
 downloads/
 downloads1/
 settings.json
