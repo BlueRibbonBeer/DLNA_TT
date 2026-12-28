@@ -7,259 +7,224 @@
 	<link rel="stylesheet" href="styles.css">
 </head>
 <body>
-<header class="bg-indigo-600 text-white shadow-md py-4 px-6 mb-8">
-	<div class="max-w-6xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-4">
-		<div>
-			<h1 class="text-2xl font-bold">DLNA 投屏接收与下载器</h1>
-			<p class="text-sm opacity-90">接收手机 DLNA 投屏流媒体并自动下载到本地</p>
+<header class="app-header">
+	<div class="header-inner">
+		<div class="brand">
+			<div class="brand-mark">DLNA</div>
+			<div>
+				<h1 class="brand-title">DLNA 投屏接收与下载器</h1>
+				<p class="brand-sub">接收手机投屏流媒体 · 自动下载与双向同步播放</p>
+			</div>
 		</div>
-		<div class="flex flex-wrap items-center gap-3">
-			<label class="inline-flex items-center cursor-pointer bg-indigo-700 px-3 py-1.5 rounded-lg text-sm select-none">
+		<div class="header-actions">
+			<label class="switch-pill">
 				<input type="checkbox" id="chk-sync-play" class="sr-only">
 				<div class="switch-track"></div>
-				<span class="ms-2 font-medium text-white">同步播放</span>
+				<span>同步播放</span>
 			</label>
-			<button id="btn-open-logs"
-			        class="inline-flex items-center gap-1.5 bg-indigo-700 hover:bg-indigo-800 px-3 py-1.5 rounded-lg text-sm font-medium transition shadow-sm border border-indigo-500">
-				运行日志
-			</button>
-			<button id="btn-open-settings"
-			        class="inline-flex items-center gap-1.5 bg-indigo-700 hover:bg-indigo-800 px-3 py-1.5 rounded-lg text-sm font-medium transition shadow-sm border border-indigo-500">
-				设置
-			</button>
-			<button id="btn-hide-tray" title="隐藏到系统托盘（关闭窗口也会隐藏到托盘）"
-			        class="inline-flex items-center gap-1.5 bg-indigo-700 hover:bg-indigo-800 px-3 py-1.5 rounded-lg text-sm font-medium transition shadow-sm border border-indigo-500">
+			<button id="btn-open-logs" class="btn-header" type="button">运行日志</button>
+			<button id="btn-open-settings" class="btn-header" type="button">设置</button>
+			<button id="btn-hide-tray" class="btn-header" type="button" title="隐藏到系统托盘（关闭窗口也会隐藏到托盘）">
 				最小化到托盘
 			</button>
 		</div>
 	</div>
 </header>
 
-<main class="max-w-6xl mx-auto px-4 pb-12">
+<main class="app-main">
 	<!-- SSDP 端口冲突警告横幅 -->
-	<div id="ssdp-warning-banner" class="hidden mb-6 bg-yellow-50 border border-yellow-300 text-yellow-800 rounded-xl p-4 shadow-sm flex items-center justify-between gap-4">
-		<div class="text-xs">
-			<div class="font-bold text-sm mb-1">SSDP 局域网发现广播未能启动（UDP 1900 端口可能被占用）</div>
-			<div id="ssdp-warning-detail" class="font-mono text-yellow-700"></div>
-			<div class="mt-1">建议以管理员身份运行命令行执行 <span class="font-mono font-bold">net stop SSDPSRV</span> 后在「设置」中重新保存网卡，或检查 Windows 防火墙放行规则。</div>
+	<div id="ssdp-warning-banner" class="warning-banner hidden">
+		<div>
+			<div class="warning-banner-title">SSDP 局域网发现广播未能启动（UDP 1900 端口可能被占用）</div>
+			<div id="ssdp-warning-detail" class="form-mono"></div>
+			<div style="margin-top:4px;">建议以管理员身份运行命令行执行 <strong class="form-mono">net stop SSDPSRV</strong> 后在「设置」中重新保存网卡，或检查防火墙放行规则。</div>
 		</div>
-		<button id="btn-close-ssdp-warning" class="text-yellow-700 hover:text-gray-600 text-lg font-bold px-2">&times;</button>
+		<button id="btn-close-ssdp-warning" class="warning-close" type="button">&times;</button>
 	</div>
 
 	<!-- 推送通知 Toast -->
-	<div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2"></div>
+	<div id="toast-container" class="toast-container"></div>
 
 	<!-- 设置弹窗 -->
-	<div id="settings-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-black/50 p-4">
-		<div class="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden">
-			<div class="flex items-center justify-between px-6 py-4 border-b border-gray-100">
-				<h3 class="text-lg font-bold text-gray-800">系统设置</h3>
-				<button id="btn-close-settings" class="text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
+	<div id="settings-modal" class="modal-backdrop hidden">
+		<div class="modal-box">
+			<div class="modal-header">
+				<h3 class="modal-title">系统设置</h3>
+				<button id="btn-close-settings" class="modal-close" type="button">&times;</button>
 			</div>
-			<div class="p-6 space-y-5">
+			<div class="modal-body">
 				<div>
-					<label class="block text-sm font-semibold text-gray-700 mb-1.5">设备名称（手机投屏搜索显示名）</label>
-					<div class="flex items-center gap-2">
-						<input id="setting-device-name" type="text"
-						       class="flex-1 bg-gray-50 border border-gray-300 text-gray-800 text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2"
-						       placeholder="例如：DLNA TT">
-						<button id="btn-reset-name" type="button"
-						        class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-medium px-3 py-2 rounded-lg border border-gray-300 transition shrink-0">
-							默认
-						</button>
+					<label class="form-label">设备名称（手机投屏搜索显示名）</label>
+					<div class="btn-row">
+						<input id="setting-device-name" type="text" class="form-input" placeholder="例如：DLNA TT">
+						<button id="btn-reset-name" type="button" class="btn btn-secondary">默认</button>
 					</div>
-					<p class="mt-1.5 text-xs text-gray-500">手机端搜索投屏设备时将显示此名称，保存后自动刷新广播。</p>
+					<p class="form-hint">手机端搜索投屏设备时将显示此名称，保存后自动刷新广播。</p>
 				</div>
 
 				<div>
-					<label class="block text-sm font-semibold text-gray-700 mb-1.5">监听网卡（SSDP 广播地址）</label>
-					<div class="flex items-center gap-2">
-						<select id="setting-interface-select"
-						        class="flex-1 bg-gray-50 border border-gray-300 text-gray-800 text-sm font-mono rounded-lg px-3 py-2 focus:outline-none focus:ring-2">
+					<label class="form-label">监听网卡（SSDP 广播地址）</label>
+					<div class="btn-row">
+						<select id="setting-interface-select" class="form-input form-mono">
 							<option value="">加载中...</option>
 						</select>
-						<button id="btn-refresh-interfaces" type="button"
-						        class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-medium px-3 py-2 rounded-lg border border-gray-300 transition shrink-0">
-							刷新
-						</button>
+						<button id="btn-refresh-interfaces" type="button" class="btn btn-secondary">刷新</button>
 					</div>
-					<p class="mt-1.5 text-xs text-gray-500">请选择与手机处于同一 Wi-Fi 网段的物理网卡，切换后会自动重启 SSDP 广播并记住选择。</p>
+					<p class="form-hint">请选择与手机处于同一 Wi-Fi 网段的物理网卡，切换后会自动重启 SSDP 广播并记住选择。</p>
 				</div>
 
 				<div>
-					<label class="block text-sm font-semibold text-gray-700 mb-1.5">音乐保存目录</label>
-					<div class="flex items-center gap-2">
-						<input id="setting-download-dir" type="text"
-						       class="flex-1 bg-gray-50 border border-gray-300 text-gray-800 text-sm font-mono rounded-lg px-3 py-2 focus:outline-none focus:ring-2"
-						       placeholder="例如：D:\Music">
-						<button id="btn-browse-dir" type="button"
-						        class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-medium px-3 py-2 rounded-lg border border-indigo-200 transition shrink-0">
-							浏览...
-						</button>
-						<button id="btn-reset-dir" type="button"
-						        class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-medium px-3 py-2 rounded-lg border border-gray-300 transition shrink-0">
-							默认
-						</button>
+					<label class="form-label">音乐保存目录</label>
+					<div class="btn-row">
+						<input id="setting-download-dir" type="text" class="form-input form-mono" placeholder="例如：D:\Music">
+						<button id="btn-browse-dir" type="button" class="btn btn-soft">浏览...</button>
+						<button id="btn-reset-dir" type="button" class="btn btn-secondary">默认</button>
 					</div>
-					<p class="mt-1.5 text-xs text-gray-500">支持点击“浏览...”选择文件夹或直接输入路径；保存后自动记忆，重启应用依然生效。</p>
+					<p class="form-hint">支持点击“浏览...”选择文件夹或直接输入路径；保存后自动记忆，重启应用依然生效。</p>
 				</div>
 
-				<div class="pt-1">
-					<label class="inline-flex items-center gap-2 cursor-pointer select-none">
-						<input id="setting-autostart" type="checkbox" class="w-4 h-4">
-						<span class="text-sm font-semibold text-gray-700">开机自启动（Windows 登录时自动运行）</span>
+				<div>
+					<label style="display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;">
+						<input id="setting-autostart" type="checkbox" style="width:16px;height:16px;accent-color:#0d9488;">
+						<span style="font-size:13px;font-weight:600;color:#0f172a;">开机自启动（Windows 登录时自动运行）</span>
 					</label>
 				</div>
 			</div>
-			<div class="flex items-center justify-end gap-3 px-6 py-4 bg-gray-50 border-t border-gray-100">
-				<button id="btn-cancel-settings" type="button"
-				        class="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-100 transition">
-					取消
-				</button>
-				<button id="btn-save-settings" type="button"
-				        class="px-4 py-2 text-sm font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition shadow-sm">
-					保存设置
-				</button>
+			<div class="modal-footer">
+				<button id="btn-cancel-settings" type="button" class="btn btn-secondary">取消</button>
+				<button id="btn-save-settings" type="button" class="btn btn-primary">保存设置</button>
 			</div>
 		</div>
 	</div>
 
 	<!-- 运行日志弹窗 -->
-	<div id="logs-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-black/50 p-4">
-		<div class="bg-white rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden">
-			<div class="flex items-center justify-between px-6 py-4 border-b border-gray-100">
-				<h3 class="text-lg font-bold text-gray-800">服务端运行日志</h3>
-				<button id="btn-close-logs" class="text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
+	<div id="logs-modal" class="modal-backdrop hidden">
+		<div class="modal-box modal-box-lg">
+			<div class="modal-header">
+				<h3 class="modal-title">服务端运行日志</h3>
+				<button id="btn-close-logs" class="modal-close" type="button">&times;</button>
 			</div>
-			<div class="p-4">
-				<pre id="logs-content" class="bg-gray-900 text-green-400 text-xs font-mono p-4 rounded-lg max-h-[60vh] overflow-y-auto whitespace-nowrap overflow-x-auto">暂无日志</pre>
+			<div class="modal-body">
+				<pre id="logs-content" class="logs-pre">暂无日志</pre>
 			</div>
-			<div class="flex items-center justify-end gap-3 px-6 py-4 bg-gray-50 border-t border-gray-100">
-				<button id="btn-clear-logs" type="button"
-				        class="px-4 py-2 text-sm font-medium text-red-500 bg-white border border-gray-300 rounded-lg hover:bg-gray-100 transition">
-					清空日志
-				</button>
-				<button id="btn-refresh-logs" type="button"
-				        class="px-4 py-2 text-sm font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition shadow-sm">
-					刷新
-				</button>
+			<div class="modal-footer">
+				<button id="btn-clear-logs" type="button" class="btn btn-danger-outline">清空日志</button>
+				<button id="btn-refresh-logs" type="button" class="btn btn-primary">刷新</button>
 			</div>
 		</div>
 	</div>
 
-	<div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+	<div class="layout-grid">
 		<!-- 左侧栏 -->
-		<div class="lg:col-span-1 flex flex-col gap-6">
+		<div class="sidebar-col">
 			<!-- 状态卡片 -->
-			<div class="bg-white rounded-xl shadow p-6">
-				<h2 class="text-lg font-bold mb-4 flex items-center gap-2">
-					<span class="w-3 h-3 bg-green-500 rounded-full animate-ping"></span>
-					当前 DLNA 状态
-				</h2>
+			<div class="card">
+				<div class="card-header">
+					<h2 class="card-title">
+						<span class="live-dot"></span>
+						当前 DLNA 状态
+					</h2>
+					<span id="media-status" class="status-pill stopped">已停止</span>
+				</div>
 
-				<div class="space-y-4">
-					<div class="flex items-center gap-3">
-						<img id="media-cover" src="" alt="封面" class="w-14 h-14 rounded-lg object-cover bg-gray-100 border border-gray-200 hidden shrink-0">
-						<div class="flex-1 min-w-0">
-							<label class="text-xs text-gray-400 font-bold uppercase">播放状态</label>
-							<div id="media-status" class="text-xl font-black text-indigo-600">已停止</div>
-						</div>
+				<div class="now-playing-row">
+					<div class="cover-box">
+						<svg id="media-cover-fallback" width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+							      d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"/>
+						</svg>
+						<img id="media-cover" src="" alt="封面" class="cover-img hidden">
 					</div>
-					<div>
-						<label class="text-xs text-gray-400 font-bold uppercase">当前媒体标题 / 歌手</label>
-						<div id="media-title" class="text-md font-semibold text-gray-700 break-all">暂无媒体</div>
-						<div id="media-artist" class="text-xs text-gray-500 mt-0.5 hidden"></div>
-					</div>
-					<div>
-						<div class="flex items-center justify-between">
-							<label class="text-xs text-gray-400 font-bold uppercase">媒体源地址</label>
-							<span id="media-url-tip" class="text-[11px] text-indigo-500 font-medium">点击复制</span>
-						</div>
-						<div id="media-url"
-						     title="点击复制媒体源地址"
-						     class="url-scroll text-xs font-mono text-gray-500 whitespace-nowrap overflow-x-auto hover:bg-indigo-50 hover:text-indigo-700 p-1.5 rounded border border-gray-100 cursor-pointer transition">
-							-
-						</div>
+					<div class="flex-1">
+						<label class="field-label">当前媒体</label>
+						<div id="media-title" class="media-title-text">暂无媒体</div>
+						<div id="media-artist" class="media-artist-text hidden"></div>
 					</div>
 				</div>
-			</div>
 
-			<!-- 操作控制 -->
-			<div class="bg-white rounded-xl shadow p-6">
-				<h2 class="text-lg font-bold mb-3">操作控制</h2>
-				<div class="flex flex-col gap-2.5">
-					<button id="btn-open-download-dir"
-					        class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 shadow-sm">
-						打开下载文件夹
-					</button>
-					<button id="btn-clear"
-					        class="w-full bg-red-500 hover:bg-red-600 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 shadow-sm">
-						清空等待中的任务
-					</button>
+				<div>
+					<div class="url-header">
+						<label class="field-label" style="margin:0;">媒体源地址</label>
+						<span id="media-url-tip" class="url-tip">点击复制</span>
+					</div>
+					<div id="media-url" title="点击复制媒体源地址" class="url-box">-</div>
 				</div>
 			</div>
 
 			<!-- 本地播放器 -->
-			<div id="local-player-card" class="bg-white rounded-xl shadow p-6 hidden">
-				<div class="flex items-center justify-between mb-3">
-					<h2 class="text-lg font-bold flex items-center gap-2 text-green-600">
-						本地播放器
-					</h2>
-					<select id="play-mode-select" title="本地播完后的自动切歌模式（非手机投屏控制时生效）"
-					        class="bg-gray-50 border border-gray-300 text-gray-700 text-xs rounded-lg px-2 py-1 focus:outline-none">
+			<div id="local-player-card" class="card hidden">
+				<div class="card-header">
+					<h2 class="card-title">本地播放器</h2>
+					<select id="play-mode-select" class="select-compact" title="本地播完后的自动切歌模式（非手机投屏控制时生效）">
 						<option value="sequence">列表顺序</option>
 						<option value="single">单曲循环</option>
 						<option value="random">随机播放</option>
 						<option value="stop">播完停止</option>
 					</select>
 				</div>
-				<div class="flex items-center gap-3">
-					<img id="local-player-cover" src="" alt="封面" class="w-12 h-12 rounded-lg object-cover bg-gray-100 border border-gray-200 hidden shrink-0">
-					<div class="flex-1 min-w-0">
-						<div class="text-xs font-semibold text-gray-700 truncate" id="local-player-title">未加载文件</div>
-						<div class="text-[11px] text-gray-500 truncate hidden" id="local-player-artist"></div>
+				<div style="display:flex;align-items:center;gap:12px;">
+					<div class="cover-box cover-box-sm">
+						<svg id="local-cover-fallback" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+							      d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"/>
+						</svg>
+						<img id="local-player-cover" src="" alt="封面" class="cover-img hidden">
+					</div>
+					<div class="flex-1">
+						<div id="local-player-title" class="media-title-text" style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">未加载文件</div>
+						<div id="local-player-artist" class="media-artist-text hidden"></div>
 					</div>
 				</div>
-				<audio id="local-audio" controls class="w-full mt-3 hidden"></audio>
-				<video id="local-video" controls class="w-full rounded-lg mt-3 hidden bg-black aspect-video"></video>
-				<div class="mt-3 flex items-center gap-2">
+				<audio id="local-audio" controls class="player-audio hidden"></audio>
+				<video id="local-video" controls class="player-video hidden"></video>
+				<div class="btn-row" style="margin-top:12px;">
 					<button id="btn-prev-track" type="button"
 					        title="播放本地已下载队列中的上一首（DLNA 协议不支持反向控制手机歌单上一首）"
-					        class="flex-1 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-semibold py-2 px-3 rounded-lg border border-gray-200 transition">
+					        class="btn btn-secondary btn-sm flex-1">
 						⏮ 上一曲 (本地)
 					</button>
 					<button id="btn-next-track" type="button"
 					        title="切到预加载下一曲，或向手机发送播完通知以触发自动下一曲"
-					        class="flex-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold py-2 px-3 rounded-lg border border-indigo-200 transition">
+					        class="btn btn-soft btn-sm flex-1">
 						⏭ 下一曲
+					</button>
+				</div>
+			</div>
+
+			<!-- 操作控制 -->
+			<div class="card">
+				<div class="card-header" style="margin-bottom:12px;">
+					<h2 class="card-title">操作控制</h2>
+				</div>
+				<div class="btn-stack">
+					<button id="btn-open-download-dir" type="button" class="btn btn-primary btn-full">
+						打开下载文件夹
+					</button>
+					<button id="btn-clear" type="button" class="btn btn-danger-outline btn-full">
+						清空等待中的任务
 					</button>
 				</div>
 			</div>
 		</div>
 
 		<!-- 下载队列与本地曲库 -->
-		<div class="lg:col-span-2 bg-white rounded-xl shadow p-6 min-h-[400px]">
-			<div class="flex flex-wrap items-center justify-between gap-3 mb-6">
-				<div class="flex items-center gap-2">
-					<h2 class="text-lg font-bold">下载队列与曲库</h2>
-					<span id="queue-count"
-					      class="bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-0.5 rounded-full">0 个任务</span>
+		<div class="card queue-card">
+			<div class="queue-toolbar">
+				<div style="display:flex;align-items:center;gap:10px;">
+					<h2 class="card-title">下载队列与曲库</h2>
+					<span id="queue-count" class="count-badge">0 个任务</span>
 				</div>
-				<div class="flex items-center gap-2">
-					<input id="queue-search" type="text" placeholder="搜索歌名或歌手..."
-					       class="bg-gray-50 border border-gray-300 text-gray-800 text-xs rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2">
-					<button id="btn-scan-local" type="button"
-					        class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium px-3 py-1.5 rounded-lg border border-gray-300 transition shrink-0">
-						扫描本地
-					</button>
+				<div class="btn-row">
+					<input id="queue-search" type="text" placeholder="搜索歌名或歌手..." class="search-input">
+					<button id="btn-scan-local" type="button" class="btn btn-secondary btn-sm">扫描本地</button>
 				</div>
 			</div>
 
-			<div id="queue-empty" class="text-center py-20 text-gray-400">
-				<p class="mt-4 text-sm">暂无下载任务，请在手机端发起音频或视频投屏！</p>
+			<div id="queue-empty" class="queue-empty">
+				暂无下载任务，请在手机端发起音频或视频投屏！
 			</div>
 
-			<div id="queue-list" class="space-y-4 hidden"></div>
+			<div id="queue-list" class="queue-list hidden"></div>
 		</div>
 	</div>
 </main>
@@ -270,17 +235,17 @@
     function showToast(title, message) {
         const container = document.getElementById('toast-container');
         const toast = document.createElement('div');
-        toast.className = 'bg-gray-800 text-white rounded-lg shadow-lg p-4 max-w-sm transition-all duration-300 transform translate-y-2 opacity-0 flex flex-col';
+        toast.className = 'toast hidden-anim';
         toast.innerHTML = `
-            <div class="font-bold text-sm text-yellow-400">${title}</div>
-            <div class="text-xs mt-1 text-gray-200 truncate">${message}</div>
+            <div class="toast-title">${title}</div>
+            <div class="toast-msg">${message}</div>
         `;
         container.appendChild(toast);
-        setTimeout(() => toast.classList.remove('translate-y-2', 'opacity-0'), 50);
+        setTimeout(() => toast.classList.remove('hidden-anim'), 30);
         setTimeout(() => {
-            toast.classList.add('translate-y-2', 'opacity-0');
+            toast.classList.add('hidden-anim');
             setTimeout(() => toast.remove(), 300);
-        }, 5000);
+        }, 4500);
     }
 
     const ssdpBanner = document.getElementById('ssdp-warning-banner');
@@ -347,13 +312,11 @@
         downloadDirInput.value = currentSettings.downloadDir || currentSettings.defaultDownloadDir || '';
         autoStartChk.checked = !!currentSettings.autoStart;
         settingsModal.classList.remove('hidden');
-        settingsModal.classList.add('flex');
         if (AppAPI()) AppAPI().RefreshInterfaces();
     }
 
     function closeSettingsModal() {
         settingsModal.classList.add('hidden');
-        settingsModal.classList.remove('flex');
     }
 
     btnOpenSettings.addEventListener('click', openSettingsModal);
@@ -375,18 +338,11 @@
 
     document.getElementById('btn-open-logs').addEventListener('click', () => {
         logsModal.classList.remove('hidden');
-        logsModal.classList.add('flex');
         loadLogs();
     });
-    document.getElementById('btn-close-logs').addEventListener('click', () => {
-        logsModal.classList.add('hidden');
-        logsModal.classList.remove('flex');
-    });
+    document.getElementById('btn-close-logs').addEventListener('click', () => logsModal.classList.add('hidden'));
     logsModal.addEventListener('click', (e) => {
-        if (e.target === logsModal) {
-            logsModal.classList.add('hidden');
-            logsModal.classList.remove('flex');
-        }
+        if (e.target === logsModal) logsModal.classList.add('hidden');
     });
     document.getElementById('btn-refresh-logs').addEventListener('click', loadLogs);
     document.getElementById('btn-clear-logs').addEventListener('click', async () => {
@@ -492,10 +448,10 @@
         if (copied) {
             const tipEl = document.getElementById('media-url-tip');
             tipEl.textContent = '已复制!';
-            tipEl.className = 'text-[11px] text-green-600 font-bold';
+            tipEl.className = 'url-tip copied';
             setTimeout(() => {
                 tipEl.textContent = '点击复制';
-                tipEl.className = 'text-[11px] text-indigo-500 font-medium';
+                tipEl.className = 'url-tip';
             }, 2000);
             showToast('已复制媒体源地址', url);
         } else {
@@ -514,50 +470,50 @@
     let latestMedia = { uri: '', title: '', creator: '', albumArt: '', state: 'STOPPED' };
     let latestTasks = [];
 
-    function applyCover(imgEl, url) {
+    function applyCover(imgEl, fallbackEl, url) {
         if (url && url.trim()) {
-            imgEl.onerror = () => imgEl.classList.add('hidden');
+            imgEl.onerror = () => {
+                imgEl.classList.add('hidden');
+                if (fallbackEl) fallbackEl.classList.remove('hidden');
+            };
+            imgEl.onload = () => {
+                imgEl.classList.remove('hidden');
+                if (fallbackEl) fallbackEl.classList.add('hidden');
+            };
             imgEl.src = url;
-            imgEl.classList.remove('hidden');
         } else {
             imgEl.classList.add('hidden');
             imgEl.src = '';
+            if (fallbackEl) fallbackEl.classList.remove('hidden');
         }
     }
 
     function renderMediaState(data) {
         if (!data) return;
         latestMedia = data;
-        document.getElementById('media-status').textContent = STATE_LABELS[data.state] || data.state;
+        const statusEl = document.getElementById('media-status');
+        statusEl.textContent = STATE_LABELS[data.state] || data.state;
+        statusEl.className = 'status-pill ' + (data.state === 'PLAYING' ? 'playing' : data.state === 'PAUSED_PLAYBACK' ? 'paused' : 'stopped');
+
         document.getElementById('media-title').textContent = (!data.title || data.title === 'No media loaded') ? '暂无媒体' : data.title;
         document.getElementById('media-url').textContent = data.uri || '-';
 
         const artistEl = document.getElementById('media-artist');
         if (data.creator) {
-            artistEl.textContent = `歌手: ${data.creator}`;
+            artistEl.textContent = data.creator;
             artistEl.classList.remove('hidden');
         } else {
             artistEl.classList.add('hidden');
         }
-        applyCover(document.getElementById('media-cover'), data.albumArt || '');
-
-        const statusEl = document.getElementById('media-status');
-        statusEl.className = 'text-xl font-black ';
-        if (data.state === 'PLAYING') {
-            statusEl.classList.add('text-green-600');
-        } else if (data.state === 'PAUSED_PLAYBACK') {
-            statusEl.classList.add('text-yellow-600');
-        } else {
-            statusEl.classList.add('text-indigo-600');
-        }
+        applyCover(document.getElementById('media-cover'), document.getElementById('media-cover-fallback'), data.albumArt || '');
         renderTasks(latestTasks);
     }
 
     function formatBytes(bytes, decimals = 2) {
-        if (!bytes || bytes <= 0) return '0 Bytes';
+        if (!bytes || bytes <= 0) return '0 B';
         const k = 1024;
         const dm = decimals < 0 ? 0 : decimals;
-        const sizes = ['Bytes', 'KB', 'MB', 'GB', 'TB'];
+        const sizes = ['B', 'KB', 'MB', 'GB', 'TB'];
         const i = Math.floor(Math.log(bytes) / Math.log(k));
         return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
     }
@@ -602,78 +558,70 @@
 
         listEl.innerHTML = [...filtered].reverse().map(task => {
             let statusBadge = '';
-            let progressBg = 'bg-indigo-600';
+            let fillClass = 'progress-fill';
 
             switch (task.status) {
                 case 'pending':
-                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-gray-100 text-gray-600 rounded">等待中</span>';
+                    statusBadge = '<span class="badge badge-pending">等待中</span>';
                     break;
                 case 'downloading':
-                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-blue-100 text-blue-700 rounded animate-pulse">下载中</span>';
+                    statusBadge = '<span class="badge badge-downloading">下载中</span>';
                     break;
                 case 'paused':
-                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-yellow-100 text-yellow-700 rounded">已暂停</span>';
-                    progressBg = 'bg-yellow-500';
+                    statusBadge = '<span class="badge badge-paused">已暂停</span>';
+                    fillClass += ' paused';
                     break;
                 case 'completed':
-                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-green-100 text-green-700 rounded">已完成</span>';
-                    progressBg = 'bg-green-500';
+                    statusBadge = '<span class="badge badge-completed">已完成</span>';
+                    fillClass += ' completed';
                     break;
                 case 'failed':
-                    statusBadge = `<span class="px-1.5 py-0.5 text-[10px] font-medium bg-red-100 text-red-700 rounded" title="${task.error || ''}">失败</span>`;
-                    progressBg = 'bg-red-500';
+                    statusBadge = `<span class="badge badge-failed" title="${task.error || ''}">失败</span>`;
+                    fillClass += ' failed';
                     break;
             }
 
             const active = isTaskActive(task);
-            const cardClass = active
-                ? 'border border-indigo-400 rounded-lg p-2.5 bg-indigo-50 flex flex-col gap-1.5 transition duration-150'
-                : 'border border-gray-200 rounded-lg p-2.5 bg-gray-50 flex flex-col gap-1.5 transition duration-150';
-
-            const creatorBadge = task.creator
-                ? `<span class="text-[10px] text-indigo-600 font-medium">${task.creator}</span>`
-                : '';
-
+            const creatorBadge = task.creator ? `<span class="task-artist">${task.creator}</span>` : '';
             const sizeText = task.totalBytes > 0
                 ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)}`
                 : `${formatBytes(task.downloadedBytes)}`;
 
             const errorDiv = task.status === 'failed' && task.error
-                ? `<div class="text-[10px] text-red-500 font-mono border-t border-red-100 pt-1 mt-0.5">${task.error}</div>`
+                ? `<div class="task-error">${task.error}</div>`
                 : '';
 
             let actionButtons = '';
             if (task.status === 'downloading' || task.status === 'pending') {
-                actionButtons += `<button onclick="pauseTask('${task.id}')" class="text-indigo-600 hover:text-indigo-800 font-medium">暂停</button>`;
+                actionButtons += `<button onclick="pauseTask('${task.id}')" class="action-link action-pause">暂停</button>`;
             } else if (task.status === 'paused' || task.status === 'failed') {
-                actionButtons += `<button onclick="resumeTask('${task.id}')" class="text-green-600 hover:text-green-800 font-medium">继续</button>`;
+                actionButtons += `<button onclick="resumeTask('${task.id}')" class="action-link action-play">继续</button>`;
             } else if (task.status === 'completed') {
-                actionButtons += `<button onclick="playLocalTask('${task.id}')" class="text-green-600 hover:text-green-800 font-medium mr-1">播放</button>`;
+                actionButtons += `<button onclick="playLocalTask('${task.id}')" class="action-link action-play">播放</button>`;
             }
-            actionButtons += `<button onclick="removeTask('${task.id}')" class="text-red-500 hover:text-red-700 font-medium ml-2">移除</button>`;
+            actionButtons += `<button onclick="removeTask('${task.id}')" class="action-link action-remove">移除</button>`;
 
             return `
-              <div class="${cardClass}">
-                <div class="flex justify-between items-center text-xs">
-                  <div class="font-semibold text-gray-800 truncate flex-1 mr-4" title="${task.filename}">${active ? '▶ ' : ''}${task.filename}</div>
-                  <div class="shrink-0 flex items-center gap-2">
+              <div class="task-item ${active ? 'active' : ''}">
+                <div class="task-top">
+                  <div class="task-name" title="${task.filename}">${active ? '▶ ' : ''}${task.filename}</div>
+                  <div class="task-meta">
                     ${creatorBadge}
                     ${statusBadge}
-                    <span class="text-gray-500 font-mono text-[11px]">${sizeText}</span>
+                    <span class="task-size">${sizeText}</span>
                   </div>
                 </div>
-                <div class="flex items-center gap-3">
-                  <div class="flex-1 bg-gray-200 rounded-full h-1.5">
-                    <div class="${progressBg} h-1.5 rounded-full transition-all duration-300" style="width: ${task.progress}%"></div>
+                <div class="progress-row">
+                  <div class="progress-track">
+                    <div class="${fillClass}" style="width: ${task.progress}%"></div>
                   </div>
-                  <span class="text-[11px] font-bold shrink-0 w-8 text-right font-mono">${task.progress}%</span>
+                  <span class="progress-pct">${task.progress}%</span>
                 </div>
-                <div class="flex justify-between items-center text-[10px] text-gray-400">
-                  <span class="truncate max-w-[50%] font-mono" title="${task.url}">${task.url}</span>
-                  <div class="flex items-center gap-2">
+                <div class="task-bottom">
+                  <span class="task-url" title="${task.url}">${task.url}</span>
+                  <div class="task-actions">
                     <span>${new Date(task.addedAt).toLocaleTimeString()}</span>
-                    <span class="text-gray-300">|</span>
-                    <div class="flex gap-1">${actionButtons}</div>
+                    ${actionButtons}
                   </div>
                 </div>
                 ${errorDiv}
@@ -720,7 +668,7 @@
         } else {
             playerArtist.classList.add('hidden');
         }
-        applyCover(document.getElementById('local-player-cover'), albumArt);
+        applyCover(document.getElementById('local-player-cover'), document.getElementById('local-cover-fallback'), albumArt);
 
         const cleanUrl = mediaUrl.split('?')[0] || '';
         const isVideo = cleanUrl.toLowerCase().endsWith('.mp4') ||
