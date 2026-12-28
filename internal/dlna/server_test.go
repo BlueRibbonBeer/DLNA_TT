@@ -13,10 +13,23 @@ import (
 
 func TestSOAPControlAndPositionInfoEscaping(t *testing.T) {
 	dl := downloader.New(t.TempDir(), nil)
-	srv := NewServer("127.0.0.1", dl, nil)
+	srv := NewServer("127.0.0.1", "My Custom DLNA", dl, nil)
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("/description.xml", srv.handleDescription)
 	mux.HandleFunc("/upnp/control/AVTransport", srv.handleAVTransport)
+	mux.HandleFunc("/upnp/control/RenderingControl", srv.handleRenderingControl)
+
+	// 0. Check custom friendlyName and RenderingControl in description.xml
+	descReq := httptest.NewRequest(http.MethodGet, "/description.xml", nil)
+	descRec := httptest.NewRecorder()
+	mux.ServeHTTP(descRec, descReq)
+	if !strings.Contains(descRec.Body.String(), "<friendlyName>My Custom DLNA</friendlyName>") {
+		t.Fatalf("description.xml missing custom friendlyName")
+	}
+	if !strings.Contains(descRec.Body.String(), "RenderingControl:1") {
+		t.Fatalf("description.xml missing RenderingControl service")
+	}
 
 	// 1. SetAVTransportURI with '&' in URL and DIDL-Lite metadata
 	soapSet := `<?xml version="1.0" encoding="utf-8"?>
@@ -88,5 +101,19 @@ func TestSOAPControlAndPositionInfoEscaping(t *testing.T) {
 	}
 	if got := srv.GetMediaState().URI; got != "http://example.com/b.mp3?k=1&v=2" {
 		t.Fatalf("After Next URI = %q, want http://example.com/b.mp3?k=1&v=2", got)
+	}
+
+	// 5. RenderingControl SetVolume / GetVolume / SetMute / GetMute
+	soapSetVol := `<?xml version="1.0" encoding="utf-8"?><s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:SetVolume xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1"><InstanceID>0</InstanceID><Channel>Master</Channel><DesiredVolume>42</DesiredVolume></u:SetVolume></s:Body></s:Envelope>`
+	req5 := httptest.NewRequest(http.MethodPost, "/upnp/control/RenderingControl", strings.NewReader(soapSetVol))
+	req5.Header.Set("SOAPACTION", `"urn:schemas-upnp-org:service:RenderingControl:1#SetVolume"`)
+	rec5 := httptest.NewRecorder()
+	mux.ServeHTTP(rec5, req5)
+	if rec5.Code != http.StatusOK {
+		t.Fatalf("SetVolume status = %d, want 200", rec5.Code)
+	}
+	vol, muted := srv.GetVolume()
+	if vol != 42 || muted {
+		t.Fatalf("GetVolume = (%d, %v), want (42, false)", vol, muted)
 	}
 }

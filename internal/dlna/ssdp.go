@@ -19,6 +19,7 @@ var ssdpUSNs = []string{
 	"urn:schemas-upnp-org:device:MediaRenderer:1",
 	"urn:schemas-upnp-org:service:AVTransport:1",
 	"urn:schemas-upnp-org:service:ConnectionManager:1",
+	"urn:schemas-upnp-org:service:RenderingControl:1",
 }
 
 // SSDPServer handles UPnP SSDP discovery on a specific IPv4 interface.

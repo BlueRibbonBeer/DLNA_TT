@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	goruntime "runtime"
 	"strings"
 	"sync/atomic"
 
@@ -19,6 +21,7 @@ import (
 type AppSettings struct {
 	SelectedIP  string `json:"selectedIp,omitempty"`
 	DownloadDir string `json:"downloadDir,omitempty"`
+	DeviceName  string `json:"deviceName,omitempty"`
 }
 
 type InitialState struct {
@@ -29,6 +32,10 @@ type InitialState struct {
 	Port               int                       `json:"port"`
 	DownloadDir        string                    `json:"downloadDir"`
 	DefaultDownloadDir string                    `json:"defaultDownloadDir"`
+	DeviceName         string                    `json:"deviceName"`
+	DefaultDeviceName  string                    `json:"defaultDeviceName"`
+	Volume             int                       `json:"volume"`
+	Muted              bool                      `json:"muted"`
 }
 
 type SaveSettingsResult struct {
@@ -110,12 +117,16 @@ func (a *App) startup(ctx context.Context) {
 	}
 
 	bindIP := dlna.GetLocalIP(saved.SelectedIP)
+	deviceName := strings.TrimSpace(saved.DeviceName)
+	if deviceName == "" {
+		deviceName = dlna.DefaultDeviceName
+	}
 
 	a.dl = downloader.New(dlDir, func(tasks []downloader.DownloadTask) {
 		a.Emit("tasks", tasks)
 	})
 
-	a.server = dlna.NewServer(bindIP, a.dl, a)
+	a.server = dlna.NewServer(bindIP, deviceName, a.dl, a)
 	if err := a.server.Start(); err != nil {
 		log.Printf("[App] SSDP startup warning: %v", err)
 	}
@@ -213,6 +224,7 @@ func (a *App) saveSettingsToDisk(s AppSettings) error {
 
 // GetInitialState returns the initial state for the frontend.
 func (a *App) GetInitialState() InitialState {
+	vol, muted := a.server.GetVolume()
 	return InitialState{
 		Tasks:              a.dl.GetTasks(),
 		MediaState:         a.server.GetMediaState(),
@@ -221,6 +233,10 @@ func (a *App) GetInitialState() InitialState {
 		Port:               a.server.GetPort(),
 		DownloadDir:        a.dl.GetDownloadDir(),
 		DefaultDownloadDir: a.defaultDownloadDir,
+		DeviceName:         a.server.GetDeviceName(),
+		DefaultDeviceName:  dlna.DefaultDeviceName,
+		Volume:             vol,
+		Muted:              muted,
 	}
 }
 
@@ -261,6 +277,25 @@ func (a *App) NextTrack() string {
 	return a.server.TriggerNextTrack()
 }
 
+// ReportPlayerVolumeChange syncs desktop player volume/mute back to RenderingControl.
+func (a *App) ReportPlayerVolumeChange(volume int, muted bool) {
+	a.server.UpdatePlayerVolume(volume, muted)
+}
+
+// OpenDownloadDir opens the current download directory in the OS file manager.
+func (a *App) OpenDownloadDir() error {
+	dir := a.dl.GetDownloadDir()
+	_ = os.MkdirAll(dir, 0755)
+	switch goruntime.GOOS {
+	case "windows":
+		return exec.Command("explorer", dir).Start()
+	case "darwin":
+		return exec.Command("open", dir).Start()
+	default:
+		return exec.Command("xdg-open", dir).Start()
+	}
+}
+
 func (a *App) RefreshInterfaces() []dlna.NetInterface {
 	ips := dlna.GetAllIPs()
 	a.Emit("network-interfaces", map[string]interface{}{
@@ -286,8 +321,8 @@ func (a *App) BrowseDownloadDir() BrowseDirResult {
 	return BrowseDirResult{OK: true, Path: chosen}
 }
 
-// SaveSettings persists network interface and download directory settings.
-func (a *App) SaveSettings(selectedIP, downloadDir string) SaveSettingsResult {
+// SaveSettings persists network interface, download directory, and device name settings.
+func (a *App) SaveSettings(selectedIP, downloadDir, deviceName string) SaveSettingsResult {
 	ips := dlna.GetAllIPs()
 	nextIP := strings.TrimSpace(selectedIP)
 	if nextIP == "" {
@@ -313,10 +348,24 @@ func (a *App) SaveSettings(selectedIP, downloadDir string) SaveSettingsResult {
 	}
 	actualDir := a.dl.GetDownloadDir()
 
+	nextName := strings.TrimSpace(deviceName)
+	if nextName == "" {
+		nextName = dlna.DefaultDeviceName
+	}
+
 	ssdpOK := true
 	var ssdpErr string
-	if nextIP != a.server.GetIP() {
+	ipChanged := nextIP != a.server.GetIP()
+	nameChanged := nextName != a.server.GetDeviceName()
+
+	if ipChanged {
 		if err := a.server.SwitchInterface(nextIP); err != nil {
+			ssdpOK = false
+			ssdpErr = err.Error()
+		}
+	}
+	if nameChanged {
+		if err := a.server.SetDeviceName(nextName); err != nil {
 			ssdpOK = false
 			ssdpErr = err.Error()
 		}
@@ -325,6 +374,7 @@ func (a *App) SaveSettings(selectedIP, downloadDir string) SaveSettingsResult {
 	if err := a.saveSettingsToDisk(AppSettings{
 		SelectedIP:  a.server.GetIP(),
 		DownloadDir: actualDir,
+		DeviceName:  a.server.GetDeviceName(),
 	}); err != nil {
 		return SaveSettingsResult{OK: false, Error: "保存配置文件失败: " + err.Error()}
 	}
@@ -338,6 +388,8 @@ func (a *App) SaveSettings(selectedIP, downloadDir string) SaveSettingsResult {
 		"selectedIp":         a.server.GetIP(),
 		"downloadDir":        actualDir,
 		"defaultDownloadDir": a.defaultDownloadDir,
+		"deviceName":         a.server.GetDeviceName(),
+		"defaultDeviceName":  dlna.DefaultDeviceName,
 	})
 
 	return SaveSettingsResult{

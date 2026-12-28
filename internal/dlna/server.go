@@ -22,8 +22,9 @@ import (
 )
 
 const (
-	DefaultPort = 38200
-	DeviceUUID  = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+	DefaultPort       = 38200
+	DefaultDeviceName = "DLNA TT"
+	DeviceUUID        = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
 )
 
 // NetInterface represents an active IPv4 network interface.
@@ -59,34 +60,45 @@ type EventEmitter interface {
 
 // Server hosts the HTTP UPnP/DLNA endpoints, GENA eventing, and SSDP discovery.
 type Server struct {
-	mu           sync.RWMutex
-	ip           string
-	port         int
-	currentMedia MediaState
-	nextMedia    MediaState
-	progress     PlayerProgress
-	subs         map[string]*subscription
-	downloader   *downloader.Downloader
-	ssdp         *SSDPServer
-	httpServer   *http.Server
-	emitter      EventEmitter
-	httpClient   *http.Client
+	mu            sync.RWMutex
+	ip            string
+	port          int
+	deviceName    string
+	volume        int
+	muted         bool
+	currentMedia  MediaState
+	nextMedia     MediaState
+	progress      PlayerProgress
+	subs          map[string]*subscription
+	renderingSubs map[string]*subscription
+	downloader    *downloader.Downloader
+	ssdp          *SSDPServer
+	httpServer    *http.Server
+	emitter       EventEmitter
+	httpClient    *http.Client
 }
 
 // NewServer creates a new DLNA server.
-func NewServer(bindIP string, dl *downloader.Downloader, emitter EventEmitter) *Server {
+func NewServer(bindIP, deviceName string, dl *downloader.Downloader, emitter EventEmitter) *Server {
+	if strings.TrimSpace(deviceName) == "" {
+		deviceName = DefaultDeviceName
+	}
 	s := &Server{
-		ip:   bindIP,
-		port: DefaultPort,
+		ip:         bindIP,
+		port:       DefaultPort,
+		deviceName: strings.TrimSpace(deviceName),
+		volume:     100,
+		muted:      false,
 		currentMedia: MediaState{
 			Title: "暂无媒体",
 			State: "STOPPED",
 		},
-		subs:       make(map[string]*subscription),
-		downloader: dl,
-		ssdp:       NewSSDPServer(DefaultPort, DeviceUUID),
-		emitter:    emitter,
-		httpClient: &http.Client{Timeout: 5 * time.Second},
+		subs:          make(map[string]*subscription),
+		renderingSubs: make(map[string]*subscription),
+		downloader:    dl,
+		ssdp:          NewSSDPServer(DefaultPort, DeviceUUID),
+		emitter:       emitter,
+		httpClient:    &http.Client{Timeout: 5 * time.Second},
 	}
 	return s
 }
@@ -97,10 +109,13 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/description.xml", s.handleDescription)
 	mux.HandleFunc("/xml/AVTransport.xml", s.handleAVTransportXML)
 	mux.HandleFunc("/xml/ConnectionManager.xml", s.handleConnectionManagerXML)
+	mux.HandleFunc("/xml/RenderingControl.xml", s.handleRenderingControlXML)
 	mux.HandleFunc("/icon.png", s.handleIcon)
 	mux.HandleFunc("/upnp/event/AVTransport", s.handleEventSub)
+	mux.HandleFunc("/upnp/event/RenderingControl", s.handleRenderingEventSub)
 	mux.HandleFunc("/upnp/control/ConnectionManager", s.handleConnectionManager)
 	mux.HandleFunc("/upnp/control/AVTransport", s.handleAVTransport)
+	mux.HandleFunc("/upnp/control/RenderingControl", s.handleRenderingControl)
 	mux.HandleFunc("/media/", s.handleMedia)
 
 	s.httpServer = &http.Server{
@@ -132,6 +147,50 @@ func (s *Server) SwitchInterface(newIP string) error {
 	s.ip = newIP
 	s.mu.Unlock()
 	return s.ssdp.Start(newIP)
+}
+
+// SetDeviceName updates the advertised UPnP friendlyName and refreshes SSDP announcements.
+func (s *Server) SetDeviceName(name string) error {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		trimmed = DefaultDeviceName
+	}
+	s.mu.Lock()
+	s.deviceName = trimmed
+	ip := s.ip
+	s.mu.Unlock()
+	return s.ssdp.Start(ip)
+}
+
+// GetDeviceName returns the current UPnP friendlyName.
+func (s *Server) GetDeviceName() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.deviceName
+}
+
+// GetVolume returns the current volume (0-100) and mute state.
+func (s *Server) GetVolume() (int, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.volume, s.muted
+}
+
+// UpdatePlayerVolume updates volume/mute from the desktop player and notifies RenderingControl subscribers.
+func (s *Server) UpdatePlayerVolume(volume int, muted bool) {
+	if volume < 0 {
+		volume = 0
+	} else if volume > 100 {
+		volume = 100
+	}
+	s.mu.Lock()
+	changed := s.volume != volume || s.muted != muted
+	s.volume = volume
+	s.muted = muted
+	s.mu.Unlock()
+	if changed {
+		go s.notifyRenderingSubscribers()
+	}
 }
 
 // GetIP returns the currently selected IPv4 address.
@@ -283,7 +342,7 @@ func (s *Server) emit(event string, data ...interface{}) {
 
 func (s *Server) handleDescription(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-	_, _ = w.Write([]byte(GetDescriptionXML(s.GetIP(), s.port, DeviceUUID)))
+	_, _ = w.Write([]byte(GetDescriptionXML(s.GetIP(), s.port, DeviceUUID, s.GetDeviceName())))
 }
 
 func (s *Server) handleAVTransportXML(w http.ResponseWriter, r *http.Request) {
@@ -294,6 +353,11 @@ func (s *Server) handleAVTransportXML(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleConnectionManagerXML(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
 	_, _ = w.Write([]byte(ConnectionManagerXML))
+}
+
+func (s *Server) handleRenderingControlXML(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+	_, _ = w.Write([]byte(RenderingControlXML))
 }
 
 func (s *Server) handleIcon(w http.ResponseWriter, r *http.Request) {
@@ -309,6 +373,14 @@ func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleEventSub(w http.ResponseWriter, r *http.Request) {
+	s.handleGENASubscribe(w, r, s.subs, s.notifySubscribers, "AVTransport")
+}
+
+func (s *Server) handleRenderingEventSub(w http.ResponseWriter, r *http.Request) {
+	s.handleGENASubscribe(w, r, s.renderingSubs, s.notifyRenderingSubscribers, "RenderingControl")
+}
+
+func (s *Server) handleGENASubscribe(w http.ResponseWriter, r *http.Request, subMap map[string]*subscription, notifyFn func(), serviceName string) {
 	method := strings.ToUpper(r.Method)
 	switch method {
 	case "SUBSCRIBE":
@@ -318,21 +390,21 @@ func (s *Server) handleEventSub(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		if sid == "" && callback != "" {
 			sid = fmt.Sprintf("uuid:%08x-%04x-%04x", rand.Uint32(), rand.Uint32()&0xffff, rand.Uint32()&0xffff)
-			s.subs[sid] = &subscription{
+			subMap[sid] = &subscription{
 				sid:         sid,
 				callbackURL: callback,
 				seq:         0,
 			}
-			log.Printf("[DLNA Eventing] New Subscription: %s -> %s", sid, callback)
+			log.Printf("[%s Eventing] New Subscription: %s -> %s", serviceName, sid, callback)
 		} else if sid != "" {
-			sub, ok := s.subs[sid]
+			sub, ok := subMap[sid]
 			if !ok {
 				s.mu.Unlock()
 				http.Error(w, "Precondition Failed", http.StatusPreconditionFailed)
 				return
 			}
 			sub.seq = 0
-			log.Printf("[DLNA Eventing] Subscription Renewed: %s", sid)
+			log.Printf("[%s Eventing] Subscription Renewed: %s", serviceName, sid)
 		} else {
 			s.mu.Unlock()
 			http.Error(w, "Bad Request", http.StatusBadRequest)
@@ -349,16 +421,16 @@ func (s *Server) handleEventSub(w http.ResponseWriter, r *http.Request) {
 
 		go func() {
 			time.Sleep(100 * time.Millisecond)
-			s.notifySubscribers()
+			notifyFn()
 		}()
 
 	case "UNSUBSCRIBE":
 		sid := r.Header.Get("SID")
 		s.mu.Lock()
-		_, ok := s.subs[sid]
+		_, ok := subMap[sid]
 		if ok {
-			delete(s.subs, sid)
-			log.Printf("[DLNA Eventing] Unsubscription: %s", sid)
+			delete(subMap, sid)
+			log.Printf("[%s Eventing] Unsubscription: %s", serviceName, sid)
 		}
 		s.mu.Unlock()
 		if !ok {
@@ -370,6 +442,146 @@ func (s *Server) handleEventSub(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+func (s *Server) handleRenderingControl(w http.ResponseWriter, r *http.Request) {
+	action := r.Header.Get("SOAPACTION")
+	rawBody, _ := io.ReadAll(r.Body)
+	fields := extractSOAPFields(rawBody)
+
+	var respXML string
+	switch {
+	case strings.Contains(action, "GetVolume"):
+		s.mu.RLock()
+		vol := s.volume
+		s.mu.RUnlock()
+		respXML = fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:GetVolumeResponse xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1">
+      <CurrentVolume>%d</CurrentVolume>
+    </u:GetVolumeResponse>
+  </s:Body>
+</s:Envelope>`, vol)
+
+	case strings.Contains(action, "SetVolume"):
+		vol, err := strconv.Atoi(strings.TrimSpace(fields["DesiredVolume"]))
+		if err != nil {
+			vol = 100
+		}
+		if vol < 0 {
+			vol = 0
+		} else if vol > 100 {
+			vol = 100
+		}
+		s.mu.Lock()
+		s.volume = vol
+		s.mu.Unlock()
+		log.Printf("[UPnP] SetVolume -> %d", vol)
+		s.emit("dlna-volume", vol)
+		go s.notifyRenderingSubscribers()
+		respXML = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:SetVolumeResponse xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1"/>
+  </s:Body>
+</s:Envelope>`
+
+	case strings.Contains(action, "GetMute"):
+		s.mu.RLock()
+		muted := s.muted
+		s.mu.RUnlock()
+		muteVal := 0
+		if muted {
+			muteVal = 1
+		}
+		respXML = fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:GetMuteResponse xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1">
+      <CurrentMute>%d</CurrentMute>
+    </u:GetMuteResponse>
+  </s:Body>
+</s:Envelope>`, muteVal)
+
+	case strings.Contains(action, "SetMute"):
+		rawMute := strings.TrimSpace(strings.ToLower(fields["DesiredMute"]))
+		muted := rawMute == "1" || rawMute == "true"
+		s.mu.Lock()
+		s.muted = muted
+		s.mu.Unlock()
+		log.Printf("[UPnP] SetMute -> %v", muted)
+		s.emit("dlna-mute", muted)
+		go s.notifyRenderingSubscribers()
+		respXML = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:SetMuteResponse xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1"/>
+  </s:Body>
+</s:Envelope>`
+
+	case strings.Contains(action, "ListPresets"):
+		respXML = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:ListPresetsResponse xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1">
+      <CurrentPresetNameList>FactoryDefaults</CurrentPresetNameList>
+    </u:ListPresetsResponse>
+  </s:Body>
+</s:Envelope>`
+
+	case strings.Contains(action, "SelectPreset"):
+		respXML = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:SelectPresetResponse xmlns:u="urn:schemas-upnp-org:service:RenderingControl:1"/>
+  </s:Body>
+</s:Envelope>`
+
+	default:
+		respXML = soapFaultXML(401, "Invalid Action")
+	}
+
+	w.Header().Set("Content-Type", `text/xml; charset="utf-8"`)
+	w.Header().Set("EXT", "")
+	_, _ = w.Write([]byte(respXML))
+}
+
+func (s *Server) notifyRenderingSubscribers() {
+	s.mu.Lock()
+	if len(s.renderingSubs) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	vol := s.volume
+	muteVal := 0
+	if s.muted {
+		muteVal = 1
+	}
+	targets := make([]*subscription, 0, len(s.renderingSubs))
+	seqs := make([]int, 0, len(s.renderingSubs))
+	for _, sub := range s.renderingSubs {
+		targets = append(targets, sub)
+		seqs = append(seqs, sub.seq)
+		sub.seq++
+	}
+	s.mu.Unlock()
+
+	innerEvent := fmt.Sprintf(`<Event xmlns="urn:schemas-upnp-org:metadata-1-0/RCS/">
+  <InstanceID val="0">
+    <Volume channel="Master" val="%d"/>
+    <Mute channel="Master" val="%d"/>
+  </InstanceID>
+</Event>`, vol, muteVal)
+
+	body := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+  <e:property>
+    <LastChange>%s</LastChange>
+  </e:property>
+</e:propertyset>`, escapeXML(innerEvent))
+
+	s.postGenaNotifications(targets, seqs, body, s.renderingSubs, "RenderingControl")
 }
 
 func (s *Server) handleConnectionManager(w http.ResponseWriter, r *http.Request) {
@@ -669,6 +881,10 @@ func (s *Server) notifySubscribers() {
   </e:property>
 </e:propertyset>`, escapeXML(innerEvent))
 
+	s.postGenaNotifications(targets, seqs, body, s.subs, "AVTransport")
+}
+
+func (s *Server) postGenaNotifications(targets []*subscription, seqs []int, body string, subMap map[string]*subscription, serviceName string) {
 	for i, sub := range targets {
 		rawURL := strings.TrimSpace(strings.Split(strings.NewReplacer("<", "", ">", "").Replace(sub.callbackURL), ",")[0])
 		if rawURL == "" {
@@ -688,10 +904,10 @@ func (s *Server) notifySubscribers() {
 		resp, err := s.httpClient.Do(req)
 		if err != nil {
 			msg := err.Error()
-			log.Printf("[DLNA Eventing] Failed to notify %s (%s)", sub.sid, msg)
+			log.Printf("[%s Eventing] Failed to notify %s (%s)", serviceName, sub.sid, msg)
 			if strings.Contains(msg, "refused") || strings.Contains(msg, "unreachable") {
 				s.mu.Lock()
-				delete(s.subs, sub.sid)
+				delete(subMap, sub.sid)
 				s.mu.Unlock()
 			}
 			continue
@@ -699,10 +915,10 @@ func (s *Server) notifySubscribers() {
 		_ = resp.Body.Close()
 		if resp.StatusCode == http.StatusPreconditionFailed {
 			s.mu.Lock()
-			delete(s.subs, sub.sid)
+			delete(subMap, sub.sid)
 			s.mu.Unlock()
 		} else {
-			log.Printf("[DLNA Eventing] NOTIFY OK (%d) -> %s [state=%s, seq=%d]", resp.StatusCode, rawURL, cur.State, seqs[i])
+			log.Printf("[%s Eventing] NOTIFY OK (%d) -> %s [seq=%d]", serviceName, resp.StatusCode, rawURL, seqs[i])
 		}
 	}
 }
