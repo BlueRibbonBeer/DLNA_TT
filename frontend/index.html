@@ -9,6 +9,13 @@
         body {
             background-color: #f3f4f6;
         }
+        .url-scroll::-webkit-scrollbar {
+            height: 4px;
+        }
+        .url-scroll::-webkit-scrollbar-thumb {
+            background-color: #cbd5e1;
+            border-radius: 9999px;
+        }
 	</style>
 </head>
 <body class="min-h-screen text-gray-800">
@@ -135,9 +142,13 @@
 						<div id="media-title" class="text-md font-semibold text-gray-700 break-all">暂无媒体</div>
 					</div>
 					<div>
-						<label class="text-xs text-gray-400 font-bold uppercase">媒体源地址</label>
+						<div class="flex items-center justify-between">
+							<label class="text-xs text-gray-400 font-bold uppercase">媒体源地址</label>
+							<span id="media-url-tip" class="text-[11px] text-indigo-500 font-medium">点击复制</span>
+						</div>
 						<div id="media-url"
-						     class="text-xs font-mono text-gray-500 break-all select-all hover:bg-gray-50 p-1 rounded border border-gray-100 cursor-pointer">
+						     title="点击复制媒体源地址"
+						     class="url-scroll text-xs font-mono text-gray-500 whitespace-nowrap overflow-x-auto hover:bg-indigo-50 hover:text-indigo-700 p-1.5 rounded border border-gray-100 cursor-pointer transition">
 							-
 						</div>
 					</div>
@@ -343,6 +354,45 @@
 
     document.getElementById('btn-clear').addEventListener('click', () => {
         if (AppAPI()) AppAPI().ClearQueue();
+    });
+
+    document.getElementById('media-url').addEventListener('click', async () => {
+        const url = (latestMedia && latestMedia.uri) ? latestMedia.uri.trim() : '';
+        if (!url) {
+            showToast('暂无可复制的地址', '当前未加载任何媒体流');
+            return;
+        }
+        let copied = false;
+        try {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                await navigator.clipboard.writeText(url);
+                copied = true;
+            }
+        } catch {}
+        if (!copied) {
+            const ta = document.createElement('textarea');
+            ta.value = url;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.select();
+            try {
+                copied = document.execCommand('copy');
+            } catch {}
+            ta.remove();
+        }
+        if (copied) {
+            const tipEl = document.getElementById('media-url-tip');
+            tipEl.textContent = '已复制!';
+            tipEl.className = 'text-[11px] text-green-600 font-bold';
+            setTimeout(() => {
+                tipEl.textContent = '点击复制';
+                tipEl.className = 'text-[11px] text-indigo-500 font-medium';
+            }, 2000);
+            showToast('已复制媒体源地址', url);
+        } else {
+            showToast('复制失败', '请手动选中后按 Ctrl+C 复制');
+        }
     });
 
     const STATE_LABELS = {
