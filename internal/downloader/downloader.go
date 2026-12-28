@@ -51,13 +51,85 @@ type Downloader struct {
 	activeCount    int
 }
 
+var supportedMediaExts = map[string]bool{
+	".mp3":  true,
+	".m4a":  true,
+	".flac": true,
+	".wav":  true,
+	".ogg":  true,
+	".aac":  true,
+	".mp4":  true,
+	".mkv":  true,
+	".webm": true,
+	".mov":  true,
+	".avi":  true,
+}
+
 // New creates a new Downloader saving files to downloadDir.
 func New(downloadDir string, onStatusChange func([]DownloadTask)) *Downloader {
 	_ = os.MkdirAll(downloadDir, 0755)
-	return &Downloader{
+	d := &Downloader{
 		downloadDir:    downloadDir,
 		onStatusChange: onStatusChange,
 		cancels:        make(map[string]context.CancelFunc),
+	}
+	d.ScanLocalFiles()
+	return d
+}
+
+// ScanLocalFiles scans downloadDir for existing media files and adds them as completed tasks if not already queued.
+func (d *Downloader) ScanLocalFiles() {
+	d.mu.Lock()
+	dir := d.downloadDir
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		d.mu.Unlock()
+		return
+	}
+
+	existingNames := make(map[string]bool, len(d.queue))
+	for _, t := range d.queue {
+		existingNames[t.Filename] = true
+	}
+
+	added := 0
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		ext := strings.ToLower(filepath.Ext(name))
+		if !supportedMediaExts[ext] || existingNames[name] {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil || info.Size() <= 0 {
+			continue
+		}
+		var creator string
+		if ext == ".mp3" {
+			creator = readMP3Artist(filepath.Join(dir, name))
+		}
+		d.queue = append(d.queue, &DownloadTask{
+			ID:              randomID(),
+			URL:             "local://" + name,
+			Filename:        name,
+			Creator:         creator,
+			Status:          "completed",
+			Progress:        100,
+			TotalBytes:      info.Size(),
+			DownloadedBytes: info.Size(),
+			AddedAt:         info.ModTime().UTC().Format(time.RFC3339),
+		})
+		existingNames[name] = true
+		added++
+	}
+	d.pruneLocked()
+	d.mu.Unlock()
+
+	if added > 0 {
+		log.Printf("[Downloader] Scanned %d existing media files in %s", added, dir)
+		d.notify()
 	}
 }
 
@@ -81,6 +153,7 @@ func (d *Downloader) SetDownloadDir(newDir string) error {
 	d.downloadDir = abs
 	d.mu.Unlock()
 	log.Printf("[Downloader] Download directory updated to: %s", abs)
+	d.ScanLocalFiles()
 	return nil
 }
 
@@ -427,6 +500,27 @@ func readMP3Artist(filePath string) string {
 	}
 	defer tag.Close()
 	return strings.TrimSpace(tag.Artist())
+}
+
+// ReadMP3Cover extracts the embedded cover art bytes and MIME type from an MP3 file.
+func ReadMP3Cover(filePath string) ([]byte, string) {
+	tag, err := id3v2.Open(filePath, id3v2.Options{Parse: true})
+	if err != nil {
+		return nil, ""
+	}
+	defer tag.Close()
+	pics := tag.GetFrames(tag.CommonID("Attached picture"))
+	for _, f := range pics {
+		pic, ok := f.(id3v2.PictureFrame)
+		if ok && len(pic.Picture) > 0 {
+			mime := pic.MimeType
+			if mime == "" {
+				mime = "image/jpeg"
+			}
+			return pic.Picture, mime
+		}
+	}
+	return nil, ""
 }
 
 func writeMP3Tags(filePath, title, artist string) {

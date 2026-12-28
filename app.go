@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"dlna_tt/internal/applog"
 	"dlna_tt/internal/dlna"
 	"dlna_tt/internal/downloader"
 
@@ -36,6 +38,9 @@ type InitialState struct {
 	DefaultDeviceName  string                    `json:"defaultDeviceName"`
 	Volume             int                       `json:"volume"`
 	Muted              bool                      `json:"muted"`
+	SSDPError          string                    `json:"ssdpError,omitempty"`
+	AutoStart          bool                      `json:"autoStart"`
+	HasSubscribers     bool                      `json:"hasSubscribers"`
 }
 
 type SaveSettingsResult struct {
@@ -61,6 +66,8 @@ type App struct {
 	defaultDownloadDir string
 	trayIcon           []byte
 	forceQuit          atomic.Bool
+	ssdpError          string
+	logBuf             *applog.RingBuffer
 	dl                 *downloader.Downloader
 	server             *dlna.Server
 }
@@ -68,11 +75,14 @@ type App struct {
 // NewApp creates a new App instance.
 func NewApp(trayIcon []byte) *App {
 	baseDir := resolveBaseDir()
+	logBuf := applog.NewRingBuffer(300)
+	log.SetOutput(io.MultiWriter(os.Stderr, logBuf))
 	return &App{
 		baseDir:            baseDir,
 		settingsPath:       filepath.Join(baseDir, "settings.json"),
 		defaultDownloadDir: dlna.ResolveDefaultDownloadDir(baseDir),
 		trayIcon:           trayIcon,
+		logBuf:             logBuf,
 	}
 }
 
@@ -128,6 +138,7 @@ func (a *App) startup(ctx context.Context) {
 
 	a.server = dlna.NewServer(bindIP, deviceName, a.dl, a)
 	if err := a.server.Start(); err != nil {
+		a.ssdpError = err.Error()
 		log.Printf("[App] SSDP startup warning: %v", err)
 	}
 
@@ -155,6 +166,19 @@ func (a *App) startTray() {
 		mShow := systray.AddMenuItem("显示主窗口", "恢复并显示 DLNA_TT 窗口")
 		mShow.Click(func() {
 			a.showWindow()
+		})
+		systray.AddSeparator()
+		mPlayPause := systray.AddMenuItem("播放 / 暂停", "切换当前播放状态")
+		mPlayPause.Click(func() {
+			a.Emit("tray-toggle-play")
+		})
+		mNext := systray.AddMenuItem("下一曲", "切换到下一首或触发手机推送")
+		mNext.Click(func() {
+			a.NextTrack()
+		})
+		mOpenDir := systray.AddMenuItem("打开下载文件夹", "在文件管理器中打开保存目录")
+		mOpenDir.Click(func() {
+			_ = a.OpenDownloadDir()
 		})
 		systray.AddSeparator()
 		mQuit := systray.AddMenuItem("退出程序", "停止 DLNA 服务并退出")
@@ -237,7 +261,37 @@ func (a *App) GetInitialState() InitialState {
 		DefaultDeviceName:  dlna.DefaultDeviceName,
 		Volume:             vol,
 		Muted:              muted,
+		SSDPError:          a.ssdpError,
+		AutoStart:          isAutoStartEnabled(),
+		HasSubscribers:     a.server.HasSubscribers(),
 	}
+}
+
+// GetLogs returns buffered application logs.
+func (a *App) GetLogs() []string {
+	if a.logBuf == nil {
+		return nil
+	}
+	return a.logBuf.Lines()
+}
+
+// ClearLogs clears buffered application logs.
+func (a *App) ClearLogs() {
+	if a.logBuf != nil {
+		a.logBuf.Clear()
+	}
+}
+
+// ScanLocalFiles rescans the current download directory for media files.
+func (a *App) ScanLocalFiles() {
+	if a.dl != nil {
+		a.dl.ScanLocalFiles()
+	}
+}
+
+// HasSubscribers returns whether any phone is currently subscribed to AVTransport events.
+func (a *App) HasSubscribers() bool {
+	return a.server.HasSubscribers()
 }
 
 func (a *App) ClearQueue() {
@@ -264,8 +318,8 @@ func (a *App) ReportPlayerStateChange(state string) {
 	a.server.UpdatePlayerState(state)
 }
 
-func (a *App) ReportPlayerMediaChange(uri, title string) {
-	a.server.UpdatePlayerMedia(uri, title)
+func (a *App) ReportPlayerMediaChange(uri, title, creator, albumArt string) {
+	a.server.UpdatePlayerMedia(uri, title, creator, albumArt)
 }
 
 func (a *App) ReportPlayerEnded() {
@@ -321,8 +375,8 @@ func (a *App) BrowseDownloadDir() BrowseDirResult {
 	return BrowseDirResult{OK: true, Path: chosen}
 }
 
-// SaveSettings persists network interface, download directory, and device name settings.
-func (a *App) SaveSettings(selectedIP, downloadDir, deviceName string) SaveSettingsResult {
+// SaveSettings persists network interface, download directory, device name, and autostart settings.
+func (a *App) SaveSettings(selectedIP, downloadDir, deviceName string, autoStart bool) SaveSettingsResult {
 	ips := dlna.GetAllIPs()
 	nextIP := strings.TrimSpace(selectedIP)
 	if nextIP == "" {
@@ -353,6 +407,10 @@ func (a *App) SaveSettings(selectedIP, downloadDir, deviceName string) SaveSetti
 		nextName = dlna.DefaultDeviceName
 	}
 
+	if err := setAutoStartEnabled(autoStart); err != nil {
+		return SaveSettingsResult{OK: false, Error: "设置开机自启失败: " + err.Error()}
+	}
+
 	ssdpOK := true
 	var ssdpErr string
 	ipChanged := nextIP != a.server.GetIP()
@@ -369,6 +427,11 @@ func (a *App) SaveSettings(selectedIP, downloadDir, deviceName string) SaveSetti
 			ssdpOK = false
 			ssdpErr = err.Error()
 		}
+	}
+	if ssdpOK && (ipChanged || nameChanged) {
+		a.ssdpError = ""
+	} else if !ssdpOK {
+		a.ssdpError = ssdpErr
 	}
 
 	if err := a.saveSettingsToDisk(AppSettings{
@@ -390,6 +453,8 @@ func (a *App) SaveSettings(selectedIP, downloadDir, deviceName string) SaveSetti
 		"defaultDownloadDir": a.defaultDownloadDir,
 		"deviceName":         a.server.GetDeviceName(),
 		"defaultDeviceName":  dlna.DefaultDeviceName,
+		"autoStart":          isAutoStartEnabled(),
+		"ssdpError":          a.ssdpError,
 	})
 
 	return SaveSettingsResult{

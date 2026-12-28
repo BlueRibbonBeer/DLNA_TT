@@ -4,21 +4,9 @@
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<title>DLNA 投屏接收与下载控制台</title>
-	<script src="https://cdn.tailwindcss.com"></script>
-	<style>
-        body {
-            background-color: #f3f4f6;
-        }
-        .url-scroll::-webkit-scrollbar {
-            height: 4px;
-        }
-        .url-scroll::-webkit-scrollbar-thumb {
-            background-color: #cbd5e1;
-            border-radius: 9999px;
-        }
-	</style>
+	<link rel="stylesheet" href="styles.css">
 </head>
-<body class="min-h-screen text-gray-800">
+<body>
 <header class="bg-indigo-600 text-white shadow-md py-4 px-6 mb-8">
 	<div class="max-w-6xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-4">
 		<div>
@@ -26,21 +14,17 @@
 			<p class="text-sm opacity-90">接收手机 DLNA 投屏流媒体并自动下载到本地</p>
 		</div>
 		<div class="flex flex-wrap items-center gap-3">
-			<label
-				class="inline-flex items-center cursor-pointer bg-indigo-700 px-3 py-1.5 rounded-lg text-sm select-none">
-				<input type="checkbox" id="chk-sync-play" class="sr-only peer">
-				<div
-					class="relative w-9 h-5 bg-indigo-900 rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-green-500"></div>
+			<label class="inline-flex items-center cursor-pointer bg-indigo-700 px-3 py-1.5 rounded-lg text-sm select-none">
+				<input type="checkbox" id="chk-sync-play" class="sr-only">
+				<div class="switch-track"></div>
 				<span class="ms-2 font-medium text-white">同步播放</span>
 			</label>
+			<button id="btn-open-logs"
+			        class="inline-flex items-center gap-1.5 bg-indigo-700 hover:bg-indigo-800 px-3 py-1.5 rounded-lg text-sm font-medium transition shadow-sm border border-indigo-500">
+				运行日志
+			</button>
 			<button id="btn-open-settings"
 			        class="inline-flex items-center gap-1.5 bg-indigo-700 hover:bg-indigo-800 px-3 py-1.5 rounded-lg text-sm font-medium transition shadow-sm border border-indigo-500">
-				<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-					      d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-					      d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
-				</svg>
 				设置
 			</button>
 			<button id="btn-hide-tray" title="隐藏到系统托盘（关闭窗口也会隐藏到托盘）"
@@ -52,6 +36,16 @@
 </header>
 
 <main class="max-w-6xl mx-auto px-4 pb-12">
+	<!-- SSDP 端口冲突警告横幅 -->
+	<div id="ssdp-warning-banner" class="hidden mb-6 bg-yellow-50 border border-yellow-300 text-yellow-800 rounded-xl p-4 shadow-sm flex items-center justify-between gap-4">
+		<div class="text-xs">
+			<div class="font-bold text-sm mb-1">SSDP 局域网发现广播未能启动（UDP 1900 端口可能被占用）</div>
+			<div id="ssdp-warning-detail" class="font-mono text-yellow-700"></div>
+			<div class="mt-1">建议以管理员身份运行命令行执行 <span class="font-mono font-bold">net stop SSDPSRV</span> 后在「设置」中重新保存网卡，或检查 Windows 防火墙放行规则。</div>
+		</div>
+		<button id="btn-close-ssdp-warning" class="text-yellow-700 hover:text-gray-600 text-lg font-bold px-2">&times;</button>
+	</div>
+
 	<!-- 推送通知 Toast -->
 	<div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2"></div>
 
@@ -67,7 +61,7 @@
 					<label class="block text-sm font-semibold text-gray-700 mb-1.5">设备名称（手机投屏搜索显示名）</label>
 					<div class="flex items-center gap-2">
 						<input id="setting-device-name" type="text"
-						       class="flex-1 bg-gray-50 border border-gray-300 text-gray-800 text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+						       class="flex-1 bg-gray-50 border border-gray-300 text-gray-800 text-sm rounded-lg px-3 py-2 focus:outline-none focus:ring-2"
 						       placeholder="例如：DLNA TT">
 						<button id="btn-reset-name" type="button"
 						        class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-medium px-3 py-2 rounded-lg border border-gray-300 transition shrink-0">
@@ -81,7 +75,7 @@
 					<label class="block text-sm font-semibold text-gray-700 mb-1.5">监听网卡（SSDP 广播地址）</label>
 					<div class="flex items-center gap-2">
 						<select id="setting-interface-select"
-						        class="flex-1 bg-gray-50 border border-gray-300 text-gray-800 text-sm font-mono rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+						        class="flex-1 bg-gray-50 border border-gray-300 text-gray-800 text-sm font-mono rounded-lg px-3 py-2 focus:outline-none focus:ring-2">
 							<option value="">加载中...</option>
 						</select>
 						<button id="btn-refresh-interfaces" type="button"
@@ -96,7 +90,7 @@
 					<label class="block text-sm font-semibold text-gray-700 mb-1.5">音乐保存目录</label>
 					<div class="flex items-center gap-2">
 						<input id="setting-download-dir" type="text"
-						       class="flex-1 bg-gray-50 border border-gray-300 text-gray-800 text-sm font-mono rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+						       class="flex-1 bg-gray-50 border border-gray-300 text-gray-800 text-sm font-mono rounded-lg px-3 py-2 focus:outline-none focus:ring-2"
 						       placeholder="例如：D:\Music">
 						<button id="btn-browse-dir" type="button"
 						        class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-medium px-3 py-2 rounded-lg border border-indigo-200 transition shrink-0">
@@ -108,6 +102,13 @@
 						</button>
 					</div>
 					<p class="mt-1.5 text-xs text-gray-500">支持点击“浏览...”选择文件夹或直接输入路径；保存后自动记忆，重启应用依然生效。</p>
+				</div>
+
+				<div class="pt-1">
+					<label class="inline-flex items-center gap-2 cursor-pointer select-none">
+						<input id="setting-autostart" type="checkbox" class="w-4 h-4">
+						<span class="text-sm font-semibold text-gray-700">开机自启动（Windows 登录时自动运行）</span>
+					</label>
 				</div>
 			</div>
 			<div class="flex items-center justify-end gap-3 px-6 py-4 bg-gray-50 border-t border-gray-100">
@@ -123,9 +124,33 @@
 		</div>
 	</div>
 
+	<!-- 运行日志弹窗 -->
+	<div id="logs-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-black/50 p-4">
+		<div class="bg-white rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden">
+			<div class="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+				<h3 class="text-lg font-bold text-gray-800">服务端运行日志</h3>
+				<button id="btn-close-logs" class="text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
+			</div>
+			<div class="p-4">
+				<pre id="logs-content" class="bg-gray-900 text-green-400 text-xs font-mono p-4 rounded-lg max-h-[60vh] overflow-y-auto whitespace-nowrap overflow-x-auto">暂无日志</pre>
+			</div>
+			<div class="flex items-center justify-end gap-3 px-6 py-4 bg-gray-50 border-t border-gray-100">
+				<button id="btn-clear-logs" type="button"
+				        class="px-4 py-2 text-sm font-medium text-red-500 bg-white border border-gray-300 rounded-lg hover:bg-gray-100 transition">
+					清空日志
+				</button>
+				<button id="btn-refresh-logs" type="button"
+				        class="px-4 py-2 text-sm font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition shadow-sm">
+					刷新
+				</button>
+			</div>
+		</div>
+	</div>
+
 	<div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
-		<!-- 状态卡片 -->
+		<!-- 左侧栏 -->
 		<div class="lg:col-span-1 flex flex-col gap-6">
+			<!-- 状态卡片 -->
 			<div class="bg-white rounded-xl shadow p-6">
 				<h2 class="text-lg font-bold mb-4 flex items-center gap-2">
 					<span class="w-3 h-3 bg-green-500 rounded-full animate-ping"></span>
@@ -133,13 +158,17 @@
 				</h2>
 
 				<div class="space-y-4">
-					<div>
-						<label class="text-xs text-gray-400 font-bold uppercase">播放状态</label>
-						<div id="media-status" class="text-xl font-black text-indigo-600">已停止</div>
+					<div class="flex items-center gap-3">
+						<img id="media-cover" src="" alt="封面" class="w-14 h-14 rounded-lg object-cover bg-gray-100 border border-gray-200 hidden shrink-0">
+						<div class="flex-1 min-w-0">
+							<label class="text-xs text-gray-400 font-bold uppercase">播放状态</label>
+							<div id="media-status" class="text-xl font-black text-indigo-600">已停止</div>
+						</div>
 					</div>
 					<div>
-						<label class="text-xs text-gray-400 font-bold uppercase">当前媒体标题</label>
+						<label class="text-xs text-gray-400 font-bold uppercase">当前媒体标题 / 歌手</label>
 						<div id="media-title" class="text-md font-semibold text-gray-700 break-all">暂无媒体</div>
+						<div id="media-artist" class="text-xs text-gray-500 mt-0.5 hidden"></div>
 					</div>
 					<div>
 						<div class="flex items-center justify-between">
@@ -155,6 +184,7 @@
 				</div>
 			</div>
 
+			<!-- 操作控制 -->
 			<div class="bg-white rounded-xl shadow p-6">
 				<h2 class="text-lg font-bold mb-3">操作控制</h2>
 				<div class="flex flex-col gap-2.5">
@@ -169,15 +199,27 @@
 				</div>
 			</div>
 
+			<!-- 本地播放器 -->
 			<div id="local-player-card" class="bg-white rounded-xl shadow p-6 hidden">
-				<h2 class="text-lg font-bold mb-3 flex items-center gap-2 text-green-600">
-					<svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-						      d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"/>
-					</svg>
-					本地播放器
-				</h2>
-				<div class="text-xs font-semibold text-gray-700 truncate" id="local-player-title">未加载文件</div>
+				<div class="flex items-center justify-between mb-3">
+					<h2 class="text-lg font-bold flex items-center gap-2 text-green-600">
+						本地播放器
+					</h2>
+					<select id="play-mode-select" title="本地播完后的自动切歌模式（非手机投屏控制时生效）"
+					        class="bg-gray-50 border border-gray-300 text-gray-700 text-xs rounded-lg px-2 py-1 focus:outline-none">
+						<option value="sequence">列表顺序</option>
+						<option value="single">单曲循环</option>
+						<option value="random">随机播放</option>
+						<option value="stop">播完停止</option>
+					</select>
+				</div>
+				<div class="flex items-center gap-3">
+					<img id="local-player-cover" src="" alt="封面" class="w-12 h-12 rounded-lg object-cover bg-gray-100 border border-gray-200 hidden shrink-0">
+					<div class="flex-1 min-w-0">
+						<div class="text-xs font-semibold text-gray-700 truncate" id="local-player-title">未加载文件</div>
+						<div class="text-[11px] text-gray-500 truncate hidden" id="local-player-artist"></div>
+					</div>
+				</div>
 				<audio id="local-audio" controls class="w-full mt-3 hidden"></audio>
 				<video id="local-video" controls class="w-full rounded-lg mt-3 hidden bg-black aspect-video"></video>
 				<div class="mt-3 flex items-center gap-2">
@@ -189,25 +231,31 @@
 					<button id="btn-next-track" type="button"
 					        title="切到预加载下一曲，或向手机发送播完通知以触发自动下一曲"
 					        class="flex-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold py-2 px-3 rounded-lg border border-indigo-200 transition">
-						⏭ 下一曲 (触发手机)
+						⏭ 下一曲
 					</button>
 				</div>
 			</div>
 		</div>
 
-		<!-- 下载队列与进度 -->
+		<!-- 下载队列与本地曲库 -->
 		<div class="lg:col-span-2 bg-white rounded-xl shadow p-6 min-h-[400px]">
-			<div class="flex items-center justify-between mb-6">
-				<h2 class="text-lg font-bold">下载队列</h2>
-				<span id="queue-count"
-				      class="bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-0.5 rounded-full">0 个任务</span>
+			<div class="flex flex-wrap items-center justify-between gap-3 mb-6">
+				<div class="flex items-center gap-2">
+					<h2 class="text-lg font-bold">下载队列与曲库</h2>
+					<span id="queue-count"
+					      class="bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-0.5 rounded-full">0 个任务</span>
+				</div>
+				<div class="flex items-center gap-2">
+					<input id="queue-search" type="text" placeholder="搜索歌名或歌手..."
+					       class="bg-gray-50 border border-gray-300 text-gray-800 text-xs rounded-lg px-3 py-1.5 focus:outline-none focus:ring-2">
+					<button id="btn-scan-local" type="button"
+					        class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-medium px-3 py-1.5 rounded-lg border border-gray-300 transition shrink-0">
+						扫描本地
+					</button>
+				</div>
 			</div>
 
 			<div id="queue-empty" class="text-center py-20 text-gray-400">
-				<svg class="mx-auto h-12 w-12 text-gray-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-					      d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M9 19l3 3m0 0l3-3m-3 3V10"/>
-				</svg>
 				<p class="mt-4 text-sm">暂无下载任务，请在手机端发起音频或视频投屏！</p>
 			</div>
 
@@ -235,10 +283,25 @@
         }, 5000);
     }
 
+    const ssdpBanner = document.getElementById('ssdp-warning-banner');
+    const ssdpDetail = document.getElementById('ssdp-warning-detail');
+    function updateSSDPWarning(errMsg) {
+        if (errMsg && errMsg.trim()) {
+            ssdpDetail.textContent = errMsg;
+            ssdpBanner.classList.remove('hidden');
+        } else {
+            ssdpBanner.classList.add('hidden');
+        }
+    }
+    document.getElementById('btn-close-ssdp-warning').addEventListener('click', () => {
+        ssdpBanner.classList.add('hidden');
+    });
+
     const settingsModal = document.getElementById('settings-modal');
     const deviceNameInput = document.getElementById('setting-device-name');
     const interfaceSelect = document.getElementById('setting-interface-select');
     const downloadDirInput = document.getElementById('setting-download-dir');
+    const autoStartChk = document.getElementById('setting-autostart');
     const btnOpenSettings = document.getElementById('btn-open-settings');
     const btnCloseSettings = document.getElementById('btn-close-settings');
     const btnCancelSettings = document.getElementById('btn-cancel-settings');
@@ -248,6 +311,9 @@
     const btnResetDir = document.getElementById('btn-reset-dir');
     const btnResetName = document.getElementById('btn-reset-name');
 
+    const logsModal = document.getElementById('logs-modal');
+    const logsContent = document.getElementById('logs-content');
+
     let currentPort = 38200;
     let currentVolume = 100;
     let currentMuted = false;
@@ -256,7 +322,8 @@
         downloadDir: '',
         defaultDownloadDir: '',
         deviceName: 'DLNA TT',
-        defaultDeviceName: 'DLNA TT'
+        defaultDeviceName: 'DLNA TT',
+        autoStart: false
     };
 
     function renderInterfaces(interfaces, currentIp, port) {
@@ -278,11 +345,10 @@
         }
         deviceNameInput.value = currentSettings.deviceName || currentSettings.defaultDeviceName || 'DLNA TT';
         downloadDirInput.value = currentSettings.downloadDir || currentSettings.defaultDownloadDir || '';
+        autoStartChk.checked = !!currentSettings.autoStart;
         settingsModal.classList.remove('hidden');
         settingsModal.classList.add('flex');
-        if (AppAPI()) {
-            AppAPI().RefreshInterfaces();
-        }
+        if (AppAPI()) AppAPI().RefreshInterfaces();
     }
 
     function closeSettingsModal() {
@@ -298,6 +364,36 @@
     btnCancelSettings.addEventListener('click', closeSettingsModal);
     settingsModal.addEventListener('click', (e) => {
         if (e.target === settingsModal) closeSettingsModal();
+    });
+
+    async function loadLogs() {
+        if (!AppAPI()) return;
+        const lines = await AppAPI().GetLogs();
+        logsContent.textContent = (lines && lines.length > 0) ? lines.join('\n') : '暂无日志';
+        logsContent.scrollTop = logsContent.scrollHeight;
+    }
+
+    document.getElementById('btn-open-logs').addEventListener('click', () => {
+        logsModal.classList.remove('hidden');
+        logsModal.classList.add('flex');
+        loadLogs();
+    });
+    document.getElementById('btn-close-logs').addEventListener('click', () => {
+        logsModal.classList.add('hidden');
+        logsModal.classList.remove('flex');
+    });
+    logsModal.addEventListener('click', (e) => {
+        if (e.target === logsModal) {
+            logsModal.classList.add('hidden');
+            logsModal.classList.remove('flex');
+        }
+    });
+    document.getElementById('btn-refresh-logs').addEventListener('click', loadLogs);
+    document.getElementById('btn-clear-logs').addEventListener('click', async () => {
+        if (AppAPI()) {
+            await AppAPI().ClearLogs();
+            await loadLogs();
+        }
     });
 
     btnRefreshInterfaces.addEventListener('click', async () => {
@@ -335,12 +431,20 @@
 
     btnSaveSettings.addEventListener('click', async () => {
         if (!AppAPI()) return;
-        const res = await AppAPI().SaveSettings(interfaceSelect.value, downloadDirInput.value, deviceNameInput.value);
+        const res = await AppAPI().SaveSettings(
+            interfaceSelect.value,
+            downloadDirInput.value,
+            deviceNameInput.value,
+            autoStartChk.checked
+        );
         if (res && res.ok) {
+            currentSettings.autoStart = autoStartChk.checked;
             closeSettingsModal();
             if (res.ssdpOk === false && res.error) {
+                updateSSDPWarning(res.error);
                 showToast('设置已保存（SSDP 警告）', `配置已更新，但 SSDP 广播启动失败: ${res.error}`);
             } else {
+                updateSSDPWarning('');
                 showToast('设置已保存', `名称: ${deviceNameInput.value || 'DLNA TT'} | 网卡: ${res.ip}`);
             }
         } else {
@@ -354,6 +458,12 @@
 
     document.getElementById('btn-clear').addEventListener('click', () => {
         if (AppAPI()) AppAPI().ClearQueue();
+    });
+
+    document.getElementById('btn-scan-local').addEventListener('click', async () => {
+        if (!AppAPI()) return;
+        await AppAPI().ScanLocalFiles();
+        showToast('扫描完成', '已刷新当前保存目录中的媒体文件');
     });
 
     document.getElementById('media-url').addEventListener('click', async () => {
@@ -376,9 +486,7 @@
             ta.style.opacity = '0';
             document.body.appendChild(ta);
             ta.select();
-            try {
-                copied = document.execCommand('copy');
-            } catch {}
+            try { copied = document.execCommand('copy'); } catch {}
             ta.remove();
         }
         if (copied) {
@@ -403,7 +511,19 @@
         NO_MEDIA_PRESENT: '无媒体'
     };
 
-    let latestMedia = { uri: '', title: '', state: 'STOPPED' };
+    let latestMedia = { uri: '', title: '', creator: '', albumArt: '', state: 'STOPPED' };
+    let latestTasks = [];
+
+    function applyCover(imgEl, url) {
+        if (url && url.trim()) {
+            imgEl.onerror = () => imgEl.classList.add('hidden');
+            imgEl.src = url;
+            imgEl.classList.remove('hidden');
+        } else {
+            imgEl.classList.add('hidden');
+            imgEl.src = '';
+        }
+    }
 
     function renderMediaState(data) {
         if (!data) return;
@@ -411,6 +531,15 @@
         document.getElementById('media-status').textContent = STATE_LABELS[data.state] || data.state;
         document.getElementById('media-title').textContent = (!data.title || data.title === 'No media loaded') ? '暂无媒体' : data.title;
         document.getElementById('media-url').textContent = data.uri || '-';
+
+        const artistEl = document.getElementById('media-artist');
+        if (data.creator) {
+            artistEl.textContent = `歌手: ${data.creator}`;
+            artistEl.classList.remove('hidden');
+        } else {
+            artistEl.classList.add('hidden');
+        }
+        applyCover(document.getElementById('media-cover'), data.albumArt || '');
 
         const statusEl = document.getElementById('media-status');
         statusEl.className = 'text-xl font-black ';
@@ -421,6 +550,7 @@
         } else {
             statusEl.classList.add('text-indigo-600');
         }
+        renderTasks(latestTasks);
     }
 
     function formatBytes(bytes, decimals = 2) {
@@ -432,7 +562,18 @@
         return parseFloat((bytes / Math.pow(k, i)).toFixed(dm)) + ' ' + sizes[i];
     }
 
-    let latestTasks = [];
+    function isTaskActive(task) {
+        const curUri = latestMedia.uri || '';
+        const curTitle = latestMedia.title || '';
+        if (!curUri && !curTitle) return false;
+        return task.url === curUri ||
+            (curUri && curUri.includes(encodeURIComponent(task.filename))) ||
+            task.filename === curTitle ||
+            task.filename.replace(/\.[^.]+$/, '') === curTitle;
+    }
+
+    const searchInput = document.getElementById('queue-search');
+    searchInput.addEventListener('input', () => renderTasks(latestTasks));
 
     function renderTasks(tasks) {
         tasks = tasks || [];
@@ -441,9 +582,16 @@
         const listEl = document.getElementById('queue-list');
         const countEl = document.getElementById('queue-count');
 
-        countEl.textContent = `${tasks.length} 个任务`;
+        const query = (searchInput.value || '').trim().toLowerCase();
+        const filtered = query
+            ? tasks.filter(t =>
+                (t.filename && t.filename.toLowerCase().includes(query)) ||
+                (t.creator && t.creator.toLowerCase().includes(query)))
+            : tasks;
 
-        if (tasks.length === 0) {
+        countEl.textContent = query ? `${filtered.length} / ${tasks.length} 个任务` : `${tasks.length} 个任务`;
+
+        if (filtered.length === 0) {
             emptyEl.classList.remove('hidden');
             listEl.classList.add('hidden');
             return;
@@ -452,7 +600,7 @@
         emptyEl.classList.add('hidden');
         listEl.classList.remove('hidden');
 
-        listEl.innerHTML = [...tasks].reverse().map(task => {
+        listEl.innerHTML = [...filtered].reverse().map(task => {
             let statusBadge = '';
             let progressBg = 'bg-indigo-600';
 
@@ -477,6 +625,15 @@
                     break;
             }
 
+            const active = isTaskActive(task);
+            const cardClass = active
+                ? 'border border-indigo-400 rounded-lg p-2.5 bg-indigo-50 flex flex-col gap-1.5 transition duration-150'
+                : 'border border-gray-200 rounded-lg p-2.5 bg-gray-50 flex flex-col gap-1.5 transition duration-150';
+
+            const creatorBadge = task.creator
+                ? `<span class="text-[10px] text-indigo-600 font-medium">${task.creator}</span>`
+                : '';
+
             const sizeText = task.totalBytes > 0
                 ? `${formatBytes(task.downloadedBytes)} / ${formatBytes(task.totalBytes)}`
                 : `${formatBytes(task.downloadedBytes)}`;
@@ -491,15 +648,16 @@
             } else if (task.status === 'paused' || task.status === 'failed') {
                 actionButtons += `<button onclick="resumeTask('${task.id}')" class="text-green-600 hover:text-green-800 font-medium">继续</button>`;
             } else if (task.status === 'completed') {
-                actionButtons += `<button onclick="playLocalFile('${encodeURIComponent(task.filename)}')" class="text-green-600 hover:text-green-800 font-medium mr-1">播放</button>`;
+                actionButtons += `<button onclick="playLocalTask('${task.id}')" class="text-green-600 hover:text-green-800 font-medium mr-1">播放</button>`;
             }
             actionButtons += `<button onclick="removeTask('${task.id}')" class="text-red-500 hover:text-red-700 font-medium ml-2">移除</button>`;
 
             return `
-              <div class="border border-gray-200 rounded-lg p-2.5 bg-gray-50 flex flex-col gap-1.5 transition duration-150">
+              <div class="${cardClass}">
                 <div class="flex justify-between items-center text-xs">
-                  <div class="font-semibold text-gray-800 truncate flex-1 mr-4" title="${task.filename}">${task.filename}</div>
+                  <div class="font-semibold text-gray-800 truncate flex-1 mr-4" title="${task.filename}">${active ? '▶ ' : ''}${task.filename}</div>
                   <div class="shrink-0 flex items-center gap-2">
+                    ${creatorBadge}
                     ${statusBadge}
                     <span class="text-gray-500 font-mono text-[11px]">${sizeText}</span>
                   </div>
@@ -543,9 +701,10 @@
         }, ms);
     }
 
-    function playMedia(mediaUrl, title, fromRemote = false) {
+    function playMedia(mediaUrl, title, fromRemote = false, creator = '', albumArt = '') {
         const playerCard = document.getElementById('local-player-card');
         const playerTitle = document.getElementById('local-player-title');
+        const playerArtist = document.getElementById('local-player-artist');
         const audioEl = document.getElementById('local-audio');
         const videoEl = document.getElementById('local-video');
 
@@ -555,6 +714,13 @@
 
         playerCard.classList.remove('hidden');
         playerTitle.textContent = title;
+        if (creator) {
+            playerArtist.textContent = creator;
+            playerArtist.classList.remove('hidden');
+        } else {
+            playerArtist.classList.add('hidden');
+        }
+        applyCover(document.getElementById('local-player-cover'), albumArt);
 
         const cleanUrl = mediaUrl.split('?')[0] || '';
         const isVideo = cleanUrl.toLowerCase().endsWith('.mp4') ||
@@ -575,20 +741,24 @@
         activeEl.muted = !!currentMuted;
         activeEl.classList.remove('hidden');
         activeEl.play().catch(e => {
-            console.log('Auto play failed:', e);
             if (e && e.name === 'NotAllowedError') {
                 showToast('浏览器拦截了自动播放', '请点击页面任意位置或手动点击播放按钮以启用同步播放');
             }
         });
 
         if (!fromRemote && AppAPI()) {
-            AppAPI().ReportPlayerMediaChange(mediaUrl, title);
+            AppAPI().ReportPlayerMediaChange(mediaUrl, title, creator, albumArt);
         }
     }
 
-    window.playLocalFile = function (encodedFilename) {
-        const filename = decodeURIComponent(encodedFilename);
-        playMedia(`http://127.0.0.1:${currentPort}/media/${encodeURIComponent(filename)}`, filename, false);
+    window.playLocalTask = function (taskId) {
+        const task = latestTasks.find(t => t.id === taskId);
+        if (!task) return;
+        const mediaUrl = `http://127.0.0.1:${currentPort}/media/${encodeURIComponent(task.filename)}`;
+        const coverUrl = task.filename.toLowerCase().endsWith('.mp3')
+            ? `http://127.0.0.1:${currentPort}/media-cover?file=${encodeURIComponent(task.filename)}`
+            : '';
+        playMedia(mediaUrl, task.filename, false, task.creator || '', coverUrl);
     };
 
     function getActivePlayer() {
@@ -598,6 +768,12 @@
         if (!videoEl.classList.contains('hidden')) return videoEl;
         return null;
     }
+
+    const playModeSelect = document.getElementById('play-mode-select');
+    playModeSelect.value = localStorage.getItem('local_play_mode') || 'sequence';
+    playModeSelect.addEventListener('change', () => {
+        localStorage.setItem('local_play_mode', playModeSelect.value);
+    });
 
     const audioEl = document.getElementById('local-audio');
     const videoEl = document.getElementById('local-video');
@@ -623,8 +799,34 @@
             AppAPI().ReportPlayerStateChange('PAUSED_PLAYBACK');
         });
 
-        el.addEventListener('ended', () => {
+        el.addEventListener('ended', async () => {
             if (el.classList.contains('hidden') || !AppAPI()) return;
+            const hasPhone = await AppAPI().HasSubscribers();
+            if (hasPhone) {
+                AppAPI().ReportPlayerEnded();
+                return;
+            }
+            const mode = playModeSelect.value;
+            if (mode === 'single') {
+                el.currentTime = 0;
+                el.play().catch(() => {});
+                return;
+            }
+            const completed = latestTasks.filter(t => t.status === 'completed');
+            if ((mode === 'sequence' || mode === 'random') && completed.length > 0) {
+                let nextIdx = 0;
+                const curIdx = completed.findIndex(isTaskActive);
+                if (mode === 'random') {
+                    nextIdx = Math.floor(Math.random() * completed.length);
+                    if (completed.length > 1 && nextIdx === curIdx) {
+                        nextIdx = (curIdx + 1) % completed.length;
+                    }
+                } else {
+                    nextIdx = curIdx >= 0 ? (curIdx + 1) % completed.length : 0;
+                }
+                window.playLocalTask(completed[nextIdx].id);
+                return;
+            }
             AppAPI().ReportPlayerEnded();
         });
 
@@ -642,14 +844,7 @@
             showToast('暂无上一曲', '本地队列中还没有已下载完成的曲目');
             return;
         }
-        const curUri = latestMedia.uri || '';
-        const curTitle = latestMedia.title || '';
-        let idx = completed.findIndex(t =>
-            t.url === curUri ||
-            curUri.includes(encodeURIComponent(t.filename)) ||
-            t.filename === curTitle ||
-            t.filename.replace(/\.[^.]+$/, '') === curTitle
-        );
+        let idx = completed.findIndex(isTaskActive);
         if (idx === -1) {
             idx = completed.length - 1;
         } else if (idx > 0) {
@@ -658,14 +853,21 @@
             showToast('已是第一首', '没有更早的本地曲目了（DLNA 协议不支持直接回退手机歌单）');
             return;
         }
-        const prevTask = completed[idx];
-        if (prevTask) {
-            window.playLocalFile(encodeURIComponent(prevTask.filename));
-        }
+        window.playLocalTask(completed[idx].id);
     });
 
     document.getElementById('btn-next-track').addEventListener('click', async () => {
         if (!AppAPI()) return;
+        const hasPhone = await AppAPI().HasSubscribers();
+        if (!hasPhone) {
+            const completed = latestTasks.filter(t => t.status === 'completed');
+            if (completed.length > 0) {
+                const curIdx = completed.findIndex(isTaskActive);
+                const nextIdx = curIdx >= 0 ? (curIdx + 1) % completed.length : 0;
+                window.playLocalTask(completed[nextIdx].id);
+                return;
+            }
+        }
         const result = await AppAPI().NextTrack();
         if (result === 'preloaded') {
             showToast('已切换下一曲', '正在播放预加载的下一首媒体');
@@ -701,17 +903,20 @@
                 downloadDir: data.downloadDir || '',
                 defaultDownloadDir: data.defaultDownloadDir || '',
                 deviceName: data.deviceName || currentSettings.deviceName,
-                defaultDeviceName: data.defaultDeviceName || currentSettings.defaultDeviceName
+                defaultDeviceName: data.defaultDeviceName || currentSettings.defaultDeviceName,
+                autoStart: !!data.autoStart
             };
+            updateSSDPWarning(data.ssdpError || '');
             if (settingsModal.classList.contains('hidden')) {
                 downloadDirInput.value = currentSettings.downloadDir;
                 deviceNameInput.value = currentSettings.deviceName;
+                autoStartChk.checked = currentSettings.autoStart;
             }
         });
         rt.EventsOn('play-now', (data) => {
             if (!data || !data.url) return;
             if (data.auto || chkSync.checked) {
-                playMedia(data.url, data.title || 'DLNA 媒体', true);
+                playMedia(data.url, data.title || 'DLNA 媒体', true, data.creator || '', data.albumArt || '');
             }
         });
         rt.EventsOn('dlna-play', () => {
@@ -719,7 +924,7 @@
             const player = getActivePlayer();
             if (!player) {
                 if (latestMedia && latestMedia.uri) {
-                    playMedia(latestMedia.uri, latestMedia.title || 'DLNA 媒体', true);
+                    playMedia(latestMedia.uri, latestMedia.title || 'DLNA 媒体', true, latestMedia.creator || '', latestMedia.albumArt || '');
                 }
                 return;
             }
@@ -767,6 +972,21 @@
             audioEl.muted = currentMuted;
             videoEl.muted = currentMuted;
         });
+        rt.EventsOn('tray-toggle-play', () => {
+            const player = getActivePlayer();
+            if (player) {
+                if (player.paused) {
+                    player.play().catch(() => {});
+                } else {
+                    player.pause();
+                }
+            } else if (latestTasks.length > 0) {
+                const completed = latestTasks.filter(t => t.status === 'completed');
+                if (completed.length > 0) {
+                    window.playLocalTask(completed[completed.length - 1].id);
+                }
+            }
+        });
     }
 
     async function initApp() {
@@ -779,12 +999,14 @@
                 renderTasks(state.tasks);
                 renderMediaState(state.mediaState);
                 renderInterfaces(state.interfaces, state.currentIp, state.port);
+                updateSSDPWarning(state.ssdpError || '');
                 currentSettings = {
                     selectedIp: state.currentIp,
                     downloadDir: state.downloadDir,
                     defaultDownloadDir: state.defaultDownloadDir,
                     deviceName: state.deviceName || 'DLNA TT',
-                    defaultDeviceName: state.defaultDeviceName || 'DLNA TT'
+                    defaultDeviceName: state.defaultDeviceName || 'DLNA TT',
+                    autoStart: !!state.autoStart
                 };
             }
         }
