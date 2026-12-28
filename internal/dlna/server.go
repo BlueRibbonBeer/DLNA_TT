@@ -231,6 +231,50 @@ func (s *Server) HandlePlayerEnded() {
 	go s.notifySubscribers()
 }
 
+// TriggerNextTrack switches to preloaded nextMedia if available, otherwise signals STOPPED to prompt the phone to push the next track.
+func (s *Server) TriggerNextTrack() string {
+	s.mu.Lock()
+	if s.nextMedia.URI != "" {
+		log.Printf("[Control] Next track -> preloaded: %s", s.nextMedia.Title)
+		s.currentMedia = MediaState{
+			URI:      s.nextMedia.URI,
+			Title:    s.nextMedia.Title,
+			Metadata: s.nextMedia.Metadata,
+			State:    "PLAYING",
+		}
+		s.progress = PlayerProgress{}
+		s.nextMedia = MediaState{}
+		snapshot := s.currentMedia
+		s.mu.Unlock()
+
+		s.emit("play-now", map[string]interface{}{
+			"url":   snapshot.URI,
+			"title": snapshot.Title,
+			"auto":  true,
+		})
+		s.emit("media-state", snapshot)
+		go s.notifySubscribers()
+		return "preloaded"
+	}
+
+	if s.progress.Duration > 0 {
+		s.progress.CurrentTime = s.progress.Duration
+	}
+	s.currentMedia.State = "STOPPED"
+	snapshot := s.currentMedia
+	subsCount := len(s.subs)
+	s.mu.Unlock()
+
+	log.Printf("[Control] Next track requested -> signaling STOPPED to phone (subs=%d)", subsCount)
+	s.emit("dlna-stop")
+	s.emit("media-state", snapshot)
+	go s.notifySubscribers()
+	if subsCount == 0 {
+		return "no-subscriber"
+	}
+	return "notified"
+}
+
 func (s *Server) emit(event string, data ...interface{}) {
 	if s.emitter != nil {
 		s.emitter.Emit(event, data...)

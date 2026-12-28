@@ -256,6 +256,11 @@ func (a *App) ReportPlayerEnded() {
 	a.server.HandlePlayerEnded()
 }
 
+// NextTrack triggers next track on preloaded media or notifies the phone that playback ended.
+func (a *App) NextTrack() string {
+	return a.server.TriggerNextTrack()
+}
+
 func (a *App) RefreshInterfaces() []dlna.NetInterface {
 	ips := dlna.GetAllIPs()
 	a.Emit("network-interfaces", map[string]interface{}{
