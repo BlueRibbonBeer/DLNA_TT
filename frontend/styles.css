@@ -174,10 +174,61 @@ input:checked + .switch-track::after { transform: translateX(16px); }
 }
 
 @media (min-width: 820px) {
+  html, body {
+    height: 100vh;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .app-header {
+    flex-shrink: 0;
+  }
+
+  .app-main {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    margin: 0 auto;
+    padding: 18px;
+    display: flex;
+    flex-direction: column;
+  }
+
   .layout-grid {
     grid-template-columns: 320px minmax(0, 1fr);
-    align-items: start;
+    align-items: stretch;
+    flex: 1;
+    min-height: 0;
   }
+
+  .sidebar-col {
+    overflow-y: auto;
+    min-height: 0;
+  }
+
+  .queue-card {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .queue-toolbar {
+    flex-shrink: 0;
+  }
+
+  .queue-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+
+  .queue-list::-webkit-scrollbar { width: 6px; }
+  .queue-list::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 9999px; }
+  .queue-list::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
 }
 
 .sidebar-col {
@@ -417,7 +468,7 @@ input:checked + .switch-track::after { transform: translateX(16px); }
 }
 
 /* Queue & Toolbar */
-.queue-card { min-height: 480px; }
+.queue-card { min-height: 360px; }
 
 .queue-toolbar {
   display: flex;
