@@ -20,7 +20,7 @@ func main() {
 	err := wails.Run(&options.App{
 		Title:             "DLNA_TT — DLNA 投屏接收与下载器",
 		Width:             1180,
-		Height:            780,
+		Height:            1100,
 		MinWidth:          900,
 		MinHeight:         620,
 		HideWindowOnClose: true,
