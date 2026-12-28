@@ -19,10 +19,10 @@ func main() {
 
 	err := wails.Run(&options.App{
 		Title:             "DLNA_TT — DLNA 投屏接收与下载器",
-		Width:             1180,
-		Height:            1100,
-		MinWidth:          900,
-		MinHeight:         620,
+		Width:             960,
+		Height:            1000,
+		MinWidth:          760,
+		MinHeight:         600,
 		HideWindowOnClose: true,
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId: "dlna_tt-f47ac10b-58cc-4372-a567-0e02b2c3d479",

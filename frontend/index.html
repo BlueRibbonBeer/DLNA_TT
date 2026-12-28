@@ -117,33 +117,17 @@
 	<div class="layout-grid">
 		<!-- 左侧栏 -->
 		<div class="sidebar-col">
-			<!-- 状态卡片 -->
+			<!-- 1. 独立的 DLNA 接收状态卡片（只保留状态与源地址） -->
 			<div class="card">
-				<div class="card-header">
+				<div class="card-header" style="margin-bottom:12px;">
 					<h2 class="card-title">
 						<span class="live-dot"></span>
-						当前 DLNA 状态
+						DLNA 状态
 					</h2>
 					<span id="media-status" class="status-pill stopped">已停止</span>
 				</div>
-
-				<div class="now-playing-row">
-					<div class="cover-box">
-						<svg id="media-cover-fallback" width="24" height="24" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-							      d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"/>
-						</svg>
-						<img id="media-cover" src="" alt="封面" class="cover-img hidden">
-					</div>
-					<div class="flex-1">
-						<label class="field-label">当前媒体</label>
-						<div id="media-title" class="media-title-text">暂无媒体</div>
-						<div id="media-artist" class="media-artist-text hidden"></div>
-					</div>
-				</div>
-
 				<div>
-					<div class="url-header">
+					<div class="url-header" style="margin-top:0;">
 						<label class="field-label" style="margin:0;">媒体源地址</label>
 						<span id="media-url-tip" class="url-tip">点击复制</span>
 					</div>
@@ -151,10 +135,10 @@
 				</div>
 			</div>
 
-			<!-- 本地播放器 -->
-			<div id="local-player-card" class="card hidden">
+			<!-- 2. 合并后的播放器与操作控制卡片 -->
+			<div id="local-player-card" class="card">
 				<div class="card-header">
-					<h2 class="card-title">本地播放器</h2>
+					<h2 class="card-title">播放器</h2>
 					<select id="play-mode-select" class="select-compact" title="本地播完后的自动切歌模式（非手机投屏控制时生效）">
 						<option value="sequence">列表顺序</option>
 						<option value="single">单曲循环</option>
@@ -162,17 +146,17 @@
 						<option value="stop">播完停止</option>
 					</select>
 				</div>
-				<div style="display:flex;align-items:center;gap:12px;">
+				<div class="now-playing-row" style="margin-bottom:0;">
 					<div class="cover-box cover-box-sm">
-						<svg id="local-cover-fallback" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+						<svg id="media-cover-fallback" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-							      d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"/>
+							      d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"/>
 						</svg>
-						<img id="local-player-cover" src="" alt="封面" class="cover-img hidden">
+						<img id="media-cover" src="" alt="封面" class="cover-img hidden">
 					</div>
 					<div class="flex-1">
-						<div id="local-player-title" class="media-title-text" style="font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">未加载文件</div>
-						<div id="local-player-artist" class="media-artist-text hidden"></div>
+						<div id="media-title" class="media-title-text" style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">暂无媒体</div>
+						<div id="media-artist" class="media-artist-text hidden"></div>
 					</div>
 				</div>
 				<audio id="local-audio" controls class="player-audio hidden"></audio>
@@ -181,7 +165,7 @@
 					<button id="btn-prev-track" type="button"
 					        title="播放本地已下载队列中的上一首（DLNA 协议不支持反向控制手机歌单上一首）"
 					        class="btn btn-secondary btn-sm flex-1">
-						⏮ 上一曲 (本地)
+						⏮ 上一曲
 					</button>
 					<button id="btn-next-track" type="button"
 					        title="切到预加载下一曲，或向手机发送播完通知以触发自动下一曲"
@@ -189,18 +173,11 @@
 						⏭ 下一曲
 					</button>
 				</div>
-			</div>
-
-			<!-- 操作控制 -->
-			<div class="card">
-				<div class="card-header" style="margin-bottom:12px;">
-					<h2 class="card-title">操作控制</h2>
-				</div>
-				<div class="btn-stack">
-					<button id="btn-open-download-dir" type="button" class="btn btn-primary btn-full">
+				<div style="border-top:1px solid #e2e8f0;margin-top:14px;padding-top:12px;" class="btn-stack">
+					<button id="btn-open-download-dir" type="button" class="btn btn-primary btn-sm btn-full">
 						打开下载文件夹
 					</button>
-					<button id="btn-clear" type="button" class="btn btn-danger-outline btn-full">
+					<button id="btn-clear" type="button" class="btn btn-danger-outline btn-sm btn-full">
 						清空等待中的任务
 					</button>
 				</div>
@@ -650,9 +627,8 @@
     }
 
     function playMedia(mediaUrl, title, fromRemote = false, creator = '', albumArt = '') {
-        const playerCard = document.getElementById('local-player-card');
-        const playerTitle = document.getElementById('local-player-title');
-        const playerArtist = document.getElementById('local-player-artist');
+        const playerTitle = document.getElementById('media-title');
+        const playerArtist = document.getElementById('media-artist');
         const audioEl = document.getElementById('local-audio');
         const videoEl = document.getElementById('local-video');
 
@@ -660,7 +636,6 @@
             setDLNASyncLock(600);
         }
 
-        playerCard.classList.remove('hidden');
         playerTitle.textContent = title;
         if (creator) {
             playerArtist.textContent = creator;
@@ -668,7 +643,7 @@
         } else {
             playerArtist.classList.add('hidden');
         }
-        applyCover(document.getElementById('local-player-cover'), document.getElementById('local-cover-fallback'), albumArt);
+        applyCover(document.getElementById('media-cover'), document.getElementById('media-cover-fallback'), albumArt);
 
         const cleanUrl = mediaUrl.split('?')[0] || '';
         const isVideo = cleanUrl.toLowerCase().endsWith('.mp4') ||
