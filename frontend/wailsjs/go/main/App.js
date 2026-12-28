@@ -18,6 +18,10 @@ export function GetInitialState() {
   return window['go']['main']['App']['GetInitialState']();
 }
 
+export function HideToTray() {
+  return window['go']['main']['App']['HideToTray']();
+}
+
 export function PauseTask(arg1) {
   return window['go']['main']['App']['PauseTask'](arg1);
 }

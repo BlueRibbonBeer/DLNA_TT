@@ -40,6 +40,10 @@
 				</svg>
 				设置
 			</button>
+			<button id="btn-hide-tray" title="隐藏到系统托盘（关闭窗口也会隐藏到托盘）"
+			        class="inline-flex items-center gap-1.5 bg-indigo-700 hover:bg-indigo-800 px-3 py-1.5 rounded-lg text-sm font-medium transition shadow-sm border border-indigo-500">
+				最小化到托盘
+			</button>
 		</div>
 	</div>
 </header>
@@ -243,6 +247,9 @@
     }
 
     btnOpenSettings.addEventListener('click', openSettingsModal);
+    document.getElementById('btn-hide-tray').addEventListener('click', () => {
+        if (AppAPI()) AppAPI().HideToTray();
+    });
     btnCloseSettings.addEventListener('click', closeSettingsModal);
     btnCancelSettings.addEventListener('click', closeSettingsModal);
     settingsModal.addEventListener('click', (e) => {

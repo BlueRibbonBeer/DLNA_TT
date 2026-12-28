@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/bogem/id3v2/v2 v2.1.4
+	github.com/energye/systray v1.0.3
 	github.com/wailsapp/wails/v2 v2.17.5
 )
 

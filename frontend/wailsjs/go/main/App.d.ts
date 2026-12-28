@@ -11,6 +11,8 @@ export function Emit(arg1:string,arg2:Array<any>):Promise<void>;
 
 export function GetInitialState():Promise<main.InitialState>;
 
+export function HideToTray():Promise<void>;
+
 export function PauseTask(arg1:string):Promise<void>;
 
 export function RefreshInterfaces():Promise<Array<dlna.NetInterface>>;

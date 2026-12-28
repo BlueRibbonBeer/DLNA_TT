@@ -7,10 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 
 	"dlna_tt/internal/dlna"
 	"dlna_tt/internal/downloader"
 
+	"github.com/energye/systray"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -50,17 +52,20 @@ type App struct {
 	baseDir            string
 	settingsPath       string
 	defaultDownloadDir string
+	trayIcon           []byte
+	forceQuit          atomic.Bool
 	dl                 *downloader.Downloader
 	server             *dlna.Server
 }
 
 // NewApp creates a new App instance.
-func NewApp() *App {
+func NewApp(trayIcon []byte) *App {
 	baseDir := resolveBaseDir()
 	return &App{
 		baseDir:            baseDir,
 		settingsPath:       filepath.Join(baseDir, "settings.json"),
 		defaultDownloadDir: dlna.ResolveDefaultDownloadDir(baseDir),
+		trayIcon:           trayIcon,
 	}
 }
 
@@ -114,9 +119,73 @@ func (a *App) startup(ctx context.Context) {
 	if err := a.server.Start(); err != nil {
 		log.Printf("[App] SSDP startup warning: %v", err)
 	}
+
+	go a.startTray()
+}
+
+func (a *App) startTray() {
+	systray.Run(func() {
+		if len(a.trayIcon) > 0 {
+			systray.SetIcon(a.trayIcon)
+		}
+		systray.SetTitle("DLNA_TT")
+		systray.SetTooltip("DLNA_TT — DLNA 投屏接收与下载器")
+
+		systray.SetOnClick(func(menu systray.IMenu) {
+			a.showWindow()
+		})
+		systray.SetOnDClick(func(menu systray.IMenu) {
+			a.showWindow()
+		})
+		systray.SetOnRClick(func(menu systray.IMenu) {
+			_ = menu.ShowMenu()
+		})
+
+		mShow := systray.AddMenuItem("显示主窗口", "恢复并显示 DLNA_TT 窗口")
+		mShow.Click(func() {
+			a.showWindow()
+		})
+		systray.AddSeparator()
+		mQuit := systray.AddMenuItem("退出程序", "停止 DLNA 服务并退出")
+		mQuit.Click(func() {
+			a.quitApp()
+		})
+	}, nil)
+}
+
+func (a *App) showWindow() {
+	if a.ctx == nil {
+		return
+	}
+	runtime.WindowShow(a.ctx)
+	runtime.WindowUnminimise(a.ctx)
+}
+
+// HideToTray hides the main window to the system tray.
+func (a *App) HideToTray() {
+	if a.ctx != nil {
+		runtime.WindowHide(a.ctx)
+	}
+}
+
+func (a *App) quitApp() {
+	a.forceQuit.Store(true)
+	systray.Quit()
+	if a.ctx != nil {
+		runtime.Quit(a.ctx)
+	}
+}
+
+func (a *App) beforeClose(ctx context.Context) bool {
+	if a.forceQuit.Load() {
+		return false
+	}
+	runtime.WindowHide(ctx)
+	return true
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	systray.Quit()
 	if a.server != nil {
 		a.server.Stop()
 	}
