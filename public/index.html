@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
-	<title>DLNA Test DMR & Downloader</title>
+	<title>DLNA 投屏接收与下载控制台</title>
 	<script src="https://cdn.tailwindcss.com"></script>
 	<script src="/socket.io/socket.io.js"></script>
 	<style>
@@ -14,51 +14,116 @@
 </head>
 <body class="min-h-screen text-gray-800">
 <header class="bg-indigo-600 text-white shadow-md py-4 px-6 mb-8">
-	<div class="max-w-6xl mx-auto flex flex-col md:flex-row md:items-center justify-between">
+	<div class="max-w-6xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-4">
 		<div>
-			<h1 class="text-2xl font-bold">DLNA Receiver & Downloader</h1>
-			<p class="text-sm opacity-90">Test DLNA stream casting and download locally</p>
+			<h1 class="text-2xl font-bold">DLNA 投屏接收与下载器</h1>
+			<p class="text-sm opacity-90">接收手机 DLNA 投屏流媒体并自动下载到本地</p>
 		</div>
-		<div class="mt-4 md:mt-0 flex items-center gap-4">
+		<div class="flex flex-wrap items-center gap-3">
 			<label
 				class="inline-flex items-center cursor-pointer bg-indigo-700 px-3 py-1.5 rounded-lg text-sm select-none">
 				<input type="checkbox" id="chk-sync-play" class="sr-only peer">
 				<div
 					class="relative w-9 h-5 bg-indigo-900 rounded-full peer peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-green-500"></div>
-				<span class="ms-2 font-medium text-white">Sync Play</span>
+				<span class="ms-2 font-medium text-white">同步播放</span>
 			</label>
-			<div class="bg-indigo-700 rounded-lg px-4 py-2 text-sm font-mono">
-				Server IP: <span id="server-ip">Loading...</span>
+			<div class="bg-indigo-700 rounded-lg px-3 py-1.5 text-sm font-mono flex items-center gap-2">
+				<span class="opacity-90">监听:</span>
+				<span id="server-ip">加载中...</span>
 			</div>
+			<button id="btn-open-settings"
+			        class="inline-flex items-center gap-1.5 bg-indigo-700 hover:bg-indigo-800 px-3 py-1.5 rounded-lg text-sm font-medium transition shadow-sm border border-indigo-500">
+				<svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+					      d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/>
+					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+					      d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/>
+				</svg>
+				设置
+			</button>
 		</div>
 	</div>
 </header>
 
 <main class="max-w-6xl mx-auto px-4 pb-12">
-	<!-- Push Notifications Toast -->
+	<!-- 推送通知 Toast -->
 	<div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2"></div>
 
+	<!-- 设置弹窗 -->
+	<div id="settings-modal" class="fixed inset-0 z-40 hidden items-center justify-center bg-black/50 p-4">
+		<div class="bg-white rounded-xl shadow-2xl w-full max-w-lg overflow-hidden">
+			<div class="flex items-center justify-between px-6 py-4 border-b border-gray-100">
+				<h3 class="text-lg font-bold text-gray-800">系统设置</h3>
+				<button id="btn-close-settings" class="text-gray-400 hover:text-gray-600 text-xl leading-none">&times;</button>
+			</div>
+			<div class="p-6 space-y-5">
+				<div>
+					<label class="block text-sm font-semibold text-gray-700 mb-1.5">监听网卡（SSDP 广播地址）</label>
+					<div class="flex items-center gap-2">
+						<select id="setting-interface-select"
+						        class="flex-1 bg-gray-50 border border-gray-300 text-gray-800 text-sm font-mono rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500">
+							<option value="">加载中...</option>
+						</select>
+						<button id="btn-refresh-interfaces" type="button"
+						        class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-medium px-3 py-2 rounded-lg border border-gray-300 transition shrink-0">
+							刷新
+						</button>
+					</div>
+					<p class="mt-1.5 text-xs text-gray-500">请选择与手机处于同一 Wi-Fi 网段的物理网卡，切换后会自动重启 SSDP 广播并记住选择。</p>
+				</div>
+
+				<div>
+					<label class="block text-sm font-semibold text-gray-700 mb-1.5">音乐保存目录</label>
+					<div class="flex items-center gap-2">
+						<input id="setting-download-dir" type="text"
+						       class="flex-1 bg-gray-50 border border-gray-300 text-gray-800 text-sm font-mono rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+						       placeholder="例如：D:\Music">
+						<button id="btn-browse-dir" type="button"
+						        class="bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-medium px-3 py-2 rounded-lg border border-indigo-200 transition shrink-0">
+							浏览...
+						</button>
+						<button id="btn-reset-dir" type="button"
+						        class="bg-gray-100 hover:bg-gray-200 text-gray-700 text-sm font-medium px-3 py-2 rounded-lg border border-gray-300 transition shrink-0">
+							默认
+						</button>
+					</div>
+					<p class="mt-1.5 text-xs text-gray-500">支持点击“浏览...”选择文件夹或直接输入路径；保存后自动记忆，重启服务依然生效。</p>
+				</div>
+			</div>
+			<div class="flex items-center justify-end gap-3 px-6 py-4 bg-gray-50 border-t border-gray-100">
+				<button id="btn-cancel-settings" type="button"
+				        class="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-100 transition">
+					取消
+				</button>
+				<button id="btn-save-settings" type="button"
+				        class="px-4 py-2 text-sm font-semibold text-white bg-indigo-600 rounded-lg hover:bg-indigo-700 transition shadow-sm">
+					保存设置
+				</button>
+			</div>
+		</div>
+	</div>
+
 	<div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
-		<!-- Status Card -->
+		<!-- 状态卡片 -->
 		<div class="lg:col-span-1 flex flex-col gap-6">
 			<div class="bg-white rounded-xl shadow p-6">
 				<h2 class="text-lg font-bold mb-4 flex items-center gap-2">
 					<span class="w-3 h-3 bg-green-500 rounded-full animate-ping"></span>
-					Current DLNA State
+					当前 DLNA 状态
 				</h2>
 
 				<div class="space-y-4">
 					<div>
-						<label class="text-xs text-gray-400 font-bold uppercase">Status</label>
-						<div id="media-status" class="text-xl font-black text-indigo-600">STOPPED</div>
+						<label class="text-xs text-gray-400 font-bold uppercase">播放状态</label>
+						<div id="media-status" class="text-xl font-black text-indigo-600">已停止</div>
 					</div>
 					<div>
-						<label class="text-xs text-gray-400 font-bold uppercase">Current Media Title</label>
-						<div id="media-title" class="text-md font-semibold text-gray-700 break-all">No media loaded
+						<label class="text-xs text-gray-400 font-bold uppercase">当前媒体标题</label>
+						<div id="media-title" class="text-md font-semibold text-gray-700 break-all">暂无媒体
 						</div>
 					</div>
 					<div>
-						<label class="text-xs text-gray-400 font-bold uppercase">Source URL</label>
+						<label class="text-xs text-gray-400 font-bold uppercase">媒体源地址</label>
 						<div id="media-url"
 						     class="text-xs font-mono text-gray-500 break-all select-all hover:bg-gray-50 p-1 rounded border border-gray-100 cursor-pointer">
 							-
@@ -68,10 +133,10 @@
 			</div>
 
 			<div class="bg-white rounded-xl shadow p-6">
-				<h2 class="text-lg font-bold mb-3">Controls</h2>
+				<h2 class="text-lg font-bold mb-3">操作控制</h2>
 				<button id="btn-clear"
 				        class="w-full bg-red-500 hover:bg-red-600 text-white font-semibold py-2 px-4 rounded-lg transition duration-200 shadow-sm">
-					Clear Pending Tasks
+					清空等待中的任务
 				</button>
 			</div>
 
@@ -81,20 +146,20 @@
 						<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
 						      d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zM9 10l12-3"/>
 					</svg>
-					Local Player
+					本地播放器
 				</h2>
-				<div class="text-xs font-semibold text-gray-700 truncate" id="local-player-title">No file loaded</div>
+				<div class="text-xs font-semibold text-gray-700 truncate" id="local-player-title">未加载文件</div>
 				<audio id="local-audio" controls class="w-full mt-3 hidden"></audio>
 				<video id="local-video" controls class="w-full rounded-lg mt-3 hidden bg-black aspect-video"></video>
 			</div>
 		</div>
 
-		<!-- Queue and Progress -->
+		<!-- 下载队列与进度 -->
 		<div class="lg:col-span-2 bg-white rounded-xl shadow p-6 min-h-[400px]">
 			<div class="flex items-center justify-between mb-6">
-				<h2 class="text-lg font-bold">Download Queue</h2>
+				<h2 class="text-lg font-bold">下载队列</h2>
 				<span id="queue-count"
-				      class="bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-0.5 rounded-full">0 Tasks</span>
+				      class="bg-indigo-100 text-indigo-800 text-xs font-semibold px-2.5 py-0.5 rounded-full">0 个任务</span>
 			</div>
 
 			<div id="queue-empty" class="text-center py-20 text-gray-400">
@@ -102,11 +167,11 @@
 					<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
 					      d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M9 19l3 3m0 0l3-3m-3 3V10"/>
 				</svg>
-				<p class="mt-4 text-sm">No download tasks yet. Push audio/video from your mobile phone!</p>
+				<p class="mt-4 text-sm">暂无下载任务，请在手机端发起音频或视频投屏！</p>
 			</div>
 
 			<div id="queue-list" class="space-y-4 hidden">
-				<!-- Templates generated dynamically -->
+				<!-- 动态生成的任务卡片 -->
 			</div>
 		</div>
 	</div>
@@ -115,8 +180,120 @@
 <script>
     const socket = io();
 
-    // Display current server IP
-    document.getElementById('server-ip').textContent = window.location.host;
+    const serverIpEl = document.getElementById('server-ip');
+    const settingsModal = document.getElementById('settings-modal');
+    const interfaceSelect = document.getElementById('setting-interface-select');
+    const downloadDirInput = document.getElementById('setting-download-dir');
+    const btnOpenSettings = document.getElementById('btn-open-settings');
+    const btnCloseSettings = document.getElementById('btn-close-settings');
+    const btnCancelSettings = document.getElementById('btn-cancel-settings');
+    const btnSaveSettings = document.getElementById('btn-save-settings');
+    const btnRefreshInterfaces = document.getElementById('btn-refresh-interfaces');
+    const btnBrowseDir = document.getElementById('btn-browse-dir');
+    const btnResetDir = document.getElementById('btn-reset-dir');
+
+    let currentSettings = {
+        selectedIp: '',
+        downloadDir: '',
+        defaultDownloadDir: ''
+    };
+
+    function openSettingsModal() {
+        if (currentSettings.selectedIp) {
+            interfaceSelect.value = currentSettings.selectedIp;
+        }
+        downloadDirInput.value = currentSettings.downloadDir || currentSettings.defaultDownloadDir || '';
+        settingsModal.classList.remove('hidden');
+        settingsModal.classList.add('flex');
+        socket.emit('refresh-interfaces');
+    }
+
+    function closeSettingsModal() {
+        settingsModal.classList.add('hidden');
+        settingsModal.classList.remove('flex');
+    }
+
+    btnOpenSettings.addEventListener('click', openSettingsModal);
+    btnCloseSettings.addEventListener('click', closeSettingsModal);
+    btnCancelSettings.addEventListener('click', closeSettingsModal);
+    settingsModal.addEventListener('click', (e) => {
+        if (e.target === settingsModal) closeSettingsModal();
+    });
+
+    socket.on('network-interfaces', (data) => {
+        if (!data || !Array.isArray(data.interfaces)) return;
+        const { interfaces, currentIp, port } = data;
+        currentSettings.selectedIp = currentIp;
+        serverIpEl.textContent = `${currentIp}:${port}`;
+
+        if (interfaces.length === 0) {
+            interfaceSelect.innerHTML = '<option value="">未检测到可用 IPv4 网卡</option>';
+            return;
+        }
+        interfaceSelect.innerHTML = interfaces.map(iface => {
+            const selected = iface.address === currentIp ? 'selected' : '';
+            return `<option value="${iface.address}" ${selected}>${iface.name} (${iface.address}:${port})</option>`;
+        }).join('');
+    });
+
+    socket.on('settings', (data) => {
+        if (!data) return;
+        currentSettings = {
+            selectedIp: data.selectedIp || currentSettings.selectedIp,
+            downloadDir: data.downloadDir || '',
+            defaultDownloadDir: data.defaultDownloadDir || ''
+        };
+        if (settingsModal.classList.contains('hidden')) {
+            downloadDirInput.value = currentSettings.downloadDir;
+        }
+    });
+
+    btnRefreshInterfaces.addEventListener('click', () => {
+        socket.emit('refresh-interfaces');
+        showToast('网卡列表已刷新', '已重新扫描本机活跃 IPv4 网卡');
+    });
+
+    btnBrowseDir.addEventListener('click', () => {
+        btnBrowseDir.disabled = true;
+        btnBrowseDir.textContent = '选择中...';
+        socket.emit('browse-download-dir');
+    });
+
+    socket.on('browse-download-dir-result', (res) => {
+        btnBrowseDir.disabled = false;
+        btnBrowseDir.textContent = '浏览...';
+        if (res && res.ok && !res.canceled && res.path) {
+            downloadDirInput.value = res.path;
+        } else if (res && !res.ok && res.error) {
+            showToast('无法打开目录选择器', res.error);
+        }
+    });
+
+    btnResetDir.addEventListener('click', () => {
+        if (currentSettings.defaultDownloadDir) {
+            downloadDirInput.value = currentSettings.defaultDownloadDir;
+        }
+    });
+
+    btnSaveSettings.addEventListener('click', () => {
+        socket.emit('save-settings', {
+            selectedIp: interfaceSelect.value,
+            downloadDir: downloadDirInput.value
+        });
+    });
+
+    socket.on('settings-saved', (res) => {
+        if (res && res.ok) {
+            closeSettingsModal();
+            if (res.ssdpOk === false && res.error) {
+                showToast('设置已保存（SSDP 警告）', `目录已更新，但 SSDP 广播启动失败: ${res.error}`);
+            } else {
+                showToast('设置已保存', `网卡: ${res.ip} | 目录: ${res.downloadDir}`);
+            }
+        } else {
+            showToast('保存设置失败', (res && res.error) || '未知错误');
+        }
+    });
 
     // Toast logic
     function showToast(title, message) {
@@ -150,13 +327,24 @@
 
     // Listen to push notification
     socket.on('push-received', (data) => {
-        showToast('DLNA Push Received', data.title);
+        showToast('收到 DLNA 投屏推送', data.title);
     });
+
+    const STATE_LABELS = {
+        PLAYING: '播放中',
+        PAUSED_PLAYBACK: '已暂停',
+        STOPPED: '已停止',
+        TRANSITIONING: '切换中',
+        NO_MEDIA_PRESENT: '无媒体'
+    };
+
+    let latestMedia = { uri: '', title: '', state: 'STOPPED' };
 
     // Listen to media state
     socket.on('media-state', (data) => {
-        document.getElementById('media-status').textContent = data.state;
-        document.getElementById('media-title').textContent = data.title || 'Unknown Media';
+        latestMedia = data || latestMedia;
+        document.getElementById('media-status').textContent = STATE_LABELS[data.state] || data.state;
+        document.getElementById('media-title').textContent = (!data.title || data.title === 'No media loaded') ? '暂无媒体' : data.title;
         document.getElementById('media-url').textContent = data.uri || '-';
 
         const statusEl = document.getElementById('media-status');
@@ -186,7 +374,7 @@
         const listEl = document.getElementById('queue-list');
         const countEl = document.getElementById('queue-count');
 
-        countEl.textContent = `${tasks.length} Tasks`;
+        countEl.textContent = `${tasks.length} 个任务`;
 
         if (tasks.length === 0) {
             emptyEl.classList.remove('hidden');
@@ -203,21 +391,21 @@
 
             switch (task.status) {
                 case 'pending':
-                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-gray-100 text-gray-600 rounded">Pending</span>';
+                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-gray-100 text-gray-600 rounded">等待中</span>';
                     break;
                 case 'downloading':
-                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-blue-100 text-blue-700 rounded animate-pulse">Downloading</span>';
+                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-blue-100 text-blue-700 rounded animate-pulse">下载中</span>';
                     break;
                 case 'paused':
-                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-yellow-100 text-yellow-700 rounded">Paused</span>';
+                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-yellow-100 text-yellow-700 rounded">已暂停</span>';
                     progressBg = 'bg-yellow-500';
                     break;
                 case 'completed':
-                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-green-100 text-green-700 rounded">Completed</span>';
+                    statusBadge = '<span class="px-1.5 py-0.5 text-[10px] font-medium bg-green-100 text-green-700 rounded">已完成</span>';
                     progressBg = 'bg-green-500';
                     break;
                 case 'failed':
-                    statusBadge = `<span class="px-1.5 py-0.5 text-[10px] font-medium bg-red-100 text-red-700 rounded" title="${task.error || ''}">Failed</span>`;
+                    statusBadge = `<span class="px-1.5 py-0.5 text-[10px] font-medium bg-red-100 text-red-700 rounded" title="${task.error || ''}">失败</span>`;
                     progressBg = 'bg-red-500';
                     break;
             }
@@ -232,13 +420,13 @@
 
             let actionButtons = '';
             if (task.status === 'downloading' || task.status === 'pending') {
-                actionButtons += `<button onclick="pauseTask('${task.id}')" class="text-indigo-600 hover:text-indigo-800 font-medium">Pause</button>`;
+                actionButtons += `<button onclick="pauseTask('${task.id}')" class="text-indigo-600 hover:text-indigo-800 font-medium">暂停</button>`;
             } else if (task.status === 'paused') {
-                actionButtons += `<button onclick="resumeTask('${task.id}')" class="text-green-600 hover:text-green-800 font-medium">Resume</button>`;
+                actionButtons += `<button onclick="resumeTask('${task.id}')" class="text-green-600 hover:text-green-800 font-medium">继续</button>`;
             } else if (task.status === 'completed') {
-                actionButtons += `<button onclick="playLocalFile('${encodeURIComponent(task.filename)}')" class="text-green-600 hover:text-green-800 font-medium mr-1">Play</button>`;
+                actionButtons += `<button onclick="playLocalFile('${encodeURIComponent(task.filename)}')" class="text-green-600 hover:text-green-800 font-medium mr-1">播放</button>`;
             }
-            actionButtons += `<button onclick="removeTask('${task.id}')" class="text-red-500 hover:text-red-700 font-medium ml-2">Remove</button>`;
+            actionButtons += `<button onclick="removeTask('${task.id}')" class="text-red-500 hover:text-red-700 font-medium ml-2">移除</button>`;
 
             return `
           <div class="border border-gray-200 rounded-lg p-2.5 bg-gray-50 flex flex-col gap-1.5 transition duration-150">
@@ -277,17 +465,33 @@
         socket.emit('resume-task', id);
     };
     window.removeTask = function (id) {
-        if (confirm('Are you sure you want to remove this task?')) {
+        if (confirm('确定要移除该下载任务吗？')) {
             socket.emit('remove-task', id);
         }
     };
 
+    let isDLNASeeking = false;
+    let dlnaSeekTimeout = null;
+
+    function setDLNASyncLock(ms = 500) {
+        isDLNASeeking = true;
+        if (dlnaSeekTimeout) clearTimeout(dlnaSeekTimeout);
+        dlnaSeekTimeout = setTimeout(() => {
+            isDLNASeeking = false;
+        }, ms);
+    }
+
     // Helper to identify and play a media URL (can be DLNA stream or local /media/ path)
-    function playMedia(mediaUrl, title) {
+    function playMedia(mediaUrl, title, fromRemote = false) {
         const playerCard = document.getElementById('local-player-card');
         const playerTitle = document.getElementById('local-player-title');
         const audioEl = document.getElementById('local-audio');
         const videoEl = document.getElementById('local-video');
+
+        if (fromRemote) {
+            // Prevent spurious 'pause' event from src switch from syncing PAUSED_PLAYBACK back to phone
+            setDLNASyncLock(600);
+        }
 
         playerCard.classList.remove('hidden');
         playerTitle.textContent = title;
@@ -300,31 +504,32 @@
             cleanUrl.toLowerCase().endsWith('.avi') ||
             mediaUrl.includes('videoItem');
 
-        if (isVideo) {
-            audioEl.classList.add('hidden');
-            audioEl.pause();
+        const activeEl = isVideo ? videoEl : audioEl;
+        const inactiveEl = isVideo ? audioEl : videoEl;
 
-            videoEl.src = mediaUrl;
-            videoEl.classList.remove('hidden');
-            videoEl.play().catch(e => console.log('Auto play video failed:', e));
-        } else {
-            videoEl.classList.add('hidden');
-            videoEl.pause();
+        inactiveEl.classList.add('hidden');
+        inactiveEl.pause();
 
-            audioEl.src = mediaUrl;
-            audioEl.classList.remove('hidden');
-            audioEl.play().catch(e => console.log('Auto play audio failed:', e));
-        }
-
-        socket.emit('player-media-change', {
-            uri: mediaUrl,
-            title: title
+        activeEl.src = mediaUrl;
+        activeEl.classList.remove('hidden');
+        activeEl.play().catch(e => {
+            console.log('Auto play failed:', e);
+            if (e && e.name === 'NotAllowedError') {
+                showToast('浏览器拦截了自动播放', '请点击页面任意位置或手动点击播放按钮以启用同步播放');
+            }
         });
+
+        if (!fromRemote) {
+            socket.emit('player-media-change', {
+                uri: mediaUrl,
+                title: title
+            });
+        }
     }
 
     window.playLocalFile = function (encodedFilename) {
         const filename = decodeURIComponent(encodedFilename);
-        playMedia(`/media/${encodeURIComponent(filename)}`, filename);
+        playMedia(`/media/${encodeURIComponent(filename)}`, filename, false);
     };
 
     // Active Player Utility
@@ -339,8 +544,6 @@
     // Bind Player State Events
     const audioEl = document.getElementById('local-audio');
     const videoEl = document.getElementById('local-video');
-    let isDLNASeeking = false;
-    let dlnaSeekTimeout = null;
 
     [audioEl, videoEl].forEach(el => {
         el.addEventListener('timeupdate', () => {
@@ -369,48 +572,49 @@
 
         el.addEventListener('pause', () => {
             if (el.classList.contains('hidden')) return;
-            if (isDLNASeeking) return;
+            if (isDLNASeeking || el.ended) return;
             socket.emit('player-state-change', 'PAUSED_PLAYBACK');
         });
 
         el.addEventListener('ended', () => {
             if (el.classList.contains('hidden')) return;
-            socket.emit('player-state-change', 'STOPPED');
+            socket.emit('player-ended');
         });
     });
 
     // Handle DLNA Events
     socket.on('play-now', (data) => {
+        if (!data || !data.url) return;
+        // Auto next-song (player-ended) always plays; manual push respects Sync Play toggle
         const isSync = document.getElementById('chk-sync-play').checked;
-        if (isSync && data && data.url) {
-            playMedia(data.url, data.title || 'DLNA Media');
+        if (data.auto || isSync) {
+            playMedia(data.url, data.title || 'DLNA Media', true);
         }
     });
 
     socket.on('dlna-play', () => {
         if (!document.getElementById('chk-sync-play').checked) return;
         const player = getActivePlayer();
-        if (player) {
-            isDLNASeeking = true;
-            player.play().then(() => {
-                setTimeout(() => {
-                    isDLNASeeking = false;
-                }, 300);
-            }).catch(e => {
-                isDLNASeeking = false;
-            });
+        if (!player) {
+            if (latestMedia && latestMedia.uri) {
+                playMedia(latestMedia.uri, latestMedia.title || 'DLNA Media', true);
+            }
+            return;
         }
+        setDLNASyncLock(400);
+        player.play().catch(e => {
+            if (e && e.name === 'NotAllowedError') {
+                showToast('浏览器拦截了自动播放', '请点击页面任意位置或手动点击播放按钮以启用同步播放');
+            }
+        });
     });
 
     socket.on('dlna-pause', () => {
         if (!document.getElementById('chk-sync-play').checked) return;
         const player = getActivePlayer();
         if (player) {
-            isDLNASeeking = true;
+            setDLNASyncLock(400);
             player.pause();
-            setTimeout(() => {
-                isDLNASeeking = false;
-            }, 300);
         }
     });
 
@@ -418,12 +622,9 @@
         if (!document.getElementById('chk-sync-play').checked) return;
         const player = getActivePlayer();
         if (player) {
-            isDLNASeeking = true;
+            setDLNASyncLock(400);
             player.pause();
             player.currentTime = 0;
-            setTimeout(() => {
-                isDLNASeeking = false;
-            }, 300);
         }
     });
 
@@ -432,19 +633,14 @@
         const player = getActivePlayer();
         if (player) {
             console.log('[DLNA Sync] Received seek command from phone:', seconds);
-            isDLNASeeking = true;
+            setDLNASyncLock(1000);
             player.currentTime = seconds;
-
-            if (dlnaSeekTimeout) clearTimeout(dlnaSeekTimeout);
-            dlnaSeekTimeout = setTimeout(() => {
-                isDLNASeeking = false;
-            }, 1000);
         }
     });
 
-    // Initialize Sync Play Switch
+    // Initialize Sync Play Switch (enabled by default unless explicitly turned off)
     const chkSync = document.getElementById('chk-sync-play');
-    chkSync.checked = localStorage.getItem('sync_cast_play') === 'true';
+    chkSync.checked = localStorage.getItem('sync_cast_play') !== 'false';
     chkSync.addEventListener('change', function () {
         localStorage.setItem('sync_cast_play', this.checked);
     });

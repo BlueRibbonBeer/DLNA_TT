@@ -39,6 +39,19 @@ export class Downloader {
         }
     }
 
+    public getDownloadDir(): string {
+        return this.downloadDir;
+    }
+
+    public setDownloadDir(newDir: string): void {
+        const resolved = path.resolve(newDir);
+        if (!fs.existsSync(resolved)) {
+            fs.mkdirSync(resolved, {recursive: true});
+        }
+        this.downloadDir = resolved;
+        console.log(`[Downloader] Download directory updated to: ${this.downloadDir}`);
+    }
+
     public addTask(url: string, filename: string, creator?: string): void {
         const existing = this.queue.find(t => t.url === url);
         if (existing) {

@@ -74,6 +74,26 @@ export const AVTransportXml = `<?xml version="1.0" encoding="utf-8"?>
       </argumentList>
     </action>
     <action>
+      <name>SetNextAVTransportURI</name>
+      <argumentList>
+        <argument>
+          <name>InstanceID</name>
+          <direction>in</direction>
+          <relatedStateVariable>A_ARG_TYPE_InstanceID</relatedStateVariable>
+        </argument>
+        <argument>
+          <name>NextURI</name>
+          <direction>in</direction>
+          <relatedStateVariable>NextAVTransportURI</relatedStateVariable>
+        </argument>
+        <argument>
+          <name>NextURIMetaData</name>
+          <direction>in</direction>
+          <relatedStateVariable>NextAVTransportURIMetaData</relatedStateVariable>
+        </argument>
+      </argumentList>
+    </action>
+    <action>
       <name>Play</name>
       <argumentList>
         <argument>
@@ -240,6 +260,14 @@ export const AVTransportXml = `<?xml version="1.0" encoding="utf-8"?>
     </stateVariable>
     <stateVariable sendEvents="yes">
       <name>AVTransportURIMetaData</name>
+      <dataType>string</dataType>
+    </stateVariable>
+    <stateVariable sendEvents="yes">
+      <name>NextAVTransportURI</name>
+      <dataType>string</dataType>
+    </stateVariable>
+    <stateVariable sendEvents="yes">
+      <name>NextAVTransportURIMetaData</name>
       <dataType>string</dataType>
     </stateVariable>
     <stateVariable sendEvents="no">

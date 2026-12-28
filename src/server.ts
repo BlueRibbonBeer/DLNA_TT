@@ -3,9 +3,10 @@ import http from 'http';
 import {Server as SocketServer} from 'socket.io';
 import {Server as SsdpServer} from 'node-ssdp';
 import path from 'path';
+import fs from 'fs';
 import os from 'os';
+import {execFile} from 'child_process';
 import xml2js from 'xml2js';
-import axios from 'axios';
 import {getDescriptionXml, AVTransportXml, ConnectionManagerXml} from './xml';
 import {Downloader} from './downloader';
 
@@ -71,8 +72,83 @@ if (ipIndex !== -1 && args[ipIndex + 1]) {
 }
 
 const PORT = 38200;
-const IP = getLocalIp(argIp);
 const UUID = 'f47ac10b-58cc-4372-a567-0e02b2c3d479'; // Static UUID for testing
+const settingsFilePath = path.join(__dirname, '../settings.json');
+const defaultDownloadDir = path.join(__dirname, '../downloads');
+
+interface AppSettings {
+    selectedIp?: string | undefined;
+    downloadDir?: string | undefined;
+}
+
+function loadSettings(): AppSettings {
+    try {
+        if (fs.existsSync(settingsFilePath)) {
+            const raw = fs.readFileSync(settingsFilePath, 'utf8');
+            const parsed = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object') {
+                return {
+                    selectedIp: typeof parsed.selectedIp === 'string' ? parsed.selectedIp : undefined,
+                    downloadDir: typeof parsed.downloadDir === 'string' ? parsed.downloadDir : undefined
+                };
+            }
+        }
+    } catch (err: any) {
+        console.warn(`[Settings] Failed to load settings.json: ${err.message}`);
+    }
+    return {};
+}
+
+function saveSettingsToDisk(settings: AppSettings): void {
+    try {
+        fs.writeFileSync(settingsFilePath, JSON.stringify(settings, null, 2), 'utf8');
+    } catch (err: any) {
+        console.error(`[Settings] Failed to save settings.json: ${err.message}`);
+    }
+}
+
+const savedSettings = loadSettings();
+let IP = getLocalIp(argIp || savedSettings.selectedIp);
+let downloadDir = savedSettings.downloadDir && savedSettings.downloadDir.trim()
+    ? path.resolve(savedSettings.downloadDir.trim())
+    : defaultDownloadDir;
+let ssdpServer: SsdpServer | null = null;
+
+function startSsdpServer(bindIp: string): { ok: boolean; error?: string } {
+    if (ssdpServer) {
+        try {
+            ssdpServer.stop();
+        } catch (err: any) {
+            console.warn(`[SSDP Server] Error stopping previous SSDP instance: ${err.message}`);
+        }
+        ssdpServer = null;
+    }
+
+    const nextSsdp = new SsdpServer({
+        location: `http://${bindIp}:${PORT}/description.xml`,
+        udn: `uuid:${UUID}`,
+        allowWildcards: true,
+        ssdpSig: 'OS/Windows/10.0 UPnP/1.0 DLNADOC/1.50'
+    });
+
+    nextSsdp.addUSN('upnp:rootdevice');
+    nextSsdp.addUSN('urn:schemas-upnp-org:device:MediaRenderer:1');
+    nextSsdp.addUSN('urn:schemas-upnp-org:service:AVTransport:1');
+    nextSsdp.addUSN('urn:schemas-upnp-org:service:ConnectionManager:1');
+
+    try {
+        nextSsdp.start();
+        ssdpServer = nextSsdp;
+        console.log(`[SSDP Server] SSDP broadcast started on http://${bindIp}:${PORT}/description.xml`);
+        return {ok: true};
+    } catch (err: any) {
+        console.error(`[SSDP Server] Failed to start SSDP broadcast: ${err.message}`);
+        console.error(`[SSDP Server] Note: This is usually because Windows 'SSDP Discovery' service is running and occupying port 1900.`);
+        console.error(`[SSDP Server] You can stop it by running 'net stop SSDPSRV' in Administrator Command Prompt.`);
+        console.error(`[SSDP Server] Even without SSDP broadcast, you can still test pushing using the 'test-push.js' script.`);
+        return {ok: false, error: err.message};
+    }
+}
 
 console.log('[Server] Active IPv4 interfaces found:');
 getAllIps().forEach(item => {
@@ -96,8 +172,9 @@ app.use(express.text({type: ['text/xml', 'application/xml', 'text/plain']}));
 const publicDir = path.join(__dirname, '../public');
 app.use(express.static(publicDir));
 
-const downloadDir = path.join(__dirname, '../downloads');
-app.use('/media', express.static(downloadDir));
+app.use('/media', (req, res, next) => {
+    express.static(downloadDir)(req, res, next);
+});
 
 function parseTimeToSeconds(timeStr: string): number {
     if (!timeStr) return 0;
@@ -154,6 +231,12 @@ let currentMedia = {
     metadata: ''
 };
 
+let nextMedia = {
+    uri: '',
+    title: '',
+    metadata: ''
+};
+
 let playerProgress = {
     currentTime: 0,
     duration: 0
@@ -174,30 +257,88 @@ const downloader = new Downloader(downloadDir, (tasks) => {
     io.emit('tasks', tasks);
 });
 
+// Helper to send UPnP GENA NOTIFY using native http.request (GENA requires HTTP method NOTIFY, not POST)
+function sendGenaNotify(targetUrl: string, body: string, sid: string, seq: number): Promise<number> {
+    return new Promise((resolve, reject) => {
+        const parsed = new URL(targetUrl);
+        const bodyBuf = Buffer.from(body, 'utf8');
+        let tcpConnected = false;
+        const req = http.request({
+            hostname: parsed.hostname,
+            port: parsed.port || 80,
+            path: `${parsed.pathname}${parsed.search}`,
+            method: 'NOTIFY',
+            headers: {
+                'Host': parsed.host,
+                'Content-Type': 'text/xml; charset="utf-8"',
+                'Content-Length': bodyBuf.length,
+                'NT': 'upnp:event',
+                'NTS': 'upnp:propchange',
+                'SID': sid,
+                'SEQ': String(seq),
+                'Connection': 'close'
+            },
+            timeout: 5000
+        }, (res) => {
+            res.resume(); // drain response
+            const status = res.statusCode || 0;
+            if (status >= 200 && status < 300) {
+                resolve(status);
+            } else {
+                reject(new Error(`HTTP ${status}`));
+            }
+        });
+
+        req.on('socket', (sock) => {
+            sock.on('connect', () => {
+                tcpConnected = true;
+            });
+        });
+        req.on('timeout', () => {
+            req.destroy(new Error(`Request timeout (tcpConnected=${tcpConnected})`));
+        });
+        req.on('error', (err) => {
+            reject(err);
+        });
+
+        req.write(bodyBuf);
+        req.end();
+    });
+}
+
 // Helper to broadcast NOTIFY LastChange to all subscribed phones
 async function notifySubscribers() {
     if (subscriptions.size === 0) return;
 
     const escapedMetadata = escapeXml(currentMedia.metadata || '');
+    const escapedNextMetadata = escapeXml(nextMedia.metadata || '');
+    const escapedUri = escapeXml(currentMedia.uri || '');
+    const escapedNextUri = escapeXml(nextMedia.uri || '');
 
     const relTime = formatSecondsToTime(playerProgress.currentTime);
     const duration = formatSecondsToTime(playerProgress.duration);
 
-    // XML body for NOTIFY
+    const innerEventXml = `<Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/">
+  <InstanceID val="0">
+    <TransportState val="${currentMedia.state}"/>
+    <TransportStatus val="OK"/>
+    <AVTransportURI val="${escapedUri}"/>
+    <AVTransportURIMetaData val="${escapedMetadata}"/>
+    <NextAVTransportURI val="${escapedNextUri}"/>
+    <NextAVTransportURIMetaData val="${escapedNextMetadata}"/>
+    <CurrentTrackURI val="${escapedUri}"/>
+    <CurrentTrackMetaData val="${escapedMetadata}"/>
+    <CurrentTrackDuration val="${duration}"/>
+    <RelativeTimePosition val="${relTime}"/>
+    <AbsoluteTimePosition val="${relTime}"/>
+  </InstanceID>
+</Event>`;
+
+    // XML body for NOTIFY (LastChange content must be XML-escaped once more as an element text node)
     const notifyBody = `<?xml version="1.0" encoding="utf-8"?>
 <e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
   <e:property>
-    <LastChange>&lt;Event xmlns=&quot;urn:schemas-upnp-org:metadata-1-0/AVT/&quot;&gt;
-  &lt;InstanceID val=&quot;0&quot;&gt;
-    &lt;TransportState val=&quot;${currentMedia.state}&quot;/&gt;
-    &lt;AVTransportURI val=&quot;${currentMedia.uri}&quot;/&gt;
-    &lt;AVTransportURIMetaData val=&quot;${escapedMetadata}&quot;/&gt;
-    &lt;CurrentTrackURI val=&quot;${currentMedia.uri}&quot;/&gt;
-    &lt;CurrentTrackDuration val=&quot;${duration}&quot;/&gt;
-    &lt;RelativeTimePosition val=&quot;${relTime}&quot;/&gt;
-    &lt;AbsoluteTimePosition val=&quot;${relTime}&quot;/&gt;
-  &lt;/InstanceID&gt;
-&lt;/Event&gt;</LastChange>
+    <LastChange>${escapeXml(innerEventXml)}</LastChange>
   </e:property>
 </e:propertyset>`;
 
@@ -207,20 +348,16 @@ async function notifySubscribers() {
             const url = sub.callbackUrl.replace(/[<>]/g, '').split(',')[0]?.trim();
             if (!url) continue;
 
-            await axios.post(url, notifyBody, {
-                headers: {
-                    'CONTENT-TYPE': 'text/xml; charset="utf-8"',
-                    'NT': 'upnp:event',
-                    'NTS': 'upnp:propchange',
-                    'SID': sid,
-                    'SEQ': String(sub.seq++)
-                },
-                timeout: 2000
-            });
+            const seq = sub.seq++;
+            const status = await sendGenaNotify(url, notifyBody, sid, seq);
+            console.log(`[DLNA Eventing] NOTIFY OK (${status}) -> ${url} [state=${currentMedia.state}, seq=${seq}]`);
         } catch (e: any) {
-            // If subscriber is offline or connection failed, remove it
-            console.log(`[DLNA Eventing] Failed to notify subscriber ${sid}. Removing.`);
-            subscriptions.delete(sid);
+            const msg = e?.message || String(e);
+            console.log(`[DLNA Eventing] Failed to notify subscriber ${sid} (${msg}).`);
+            // Only remove subscription if connection was refused or subscription rejected (412)
+            if (msg.includes('ECONNREFUSED') || msg.includes('EHOSTUNREACH') || msg.includes('HTTP 412')) {
+                subscriptions.delete(sid);
+            }
         }
     }
 }
@@ -286,9 +423,11 @@ app.all('/upnp/event/AVTransport', (req, res) => {
         }
 
         res.set({
+            'DATE': new Date().toUTCString(),
             'SERVER': 'OS/Windows/10.0 UPnP/1.0 DLNADOC/1.50',
             'SID': sid,
-            'TIMEOUT': 'Second-1800'
+            'TIMEOUT': 'Second-1800',
+            'CONTENT-LENGTH': '0'
         });
         res.status(200).end();
 
@@ -376,6 +515,8 @@ async function parseMetadata(metadataXml: string): Promise<{ title: string; crea
     return {title: 'Unknown Media'};
 }
 
+let lastPollLogTime = 0;
+
 // UPnP Control Endpoint for AVTransport
 app.post('/upnp/control/AVTransport', async (req, res) => {
     const rawSoapAction = req.headers.soapaction || '';
@@ -383,20 +524,29 @@ app.post('/upnp/control/AVTransport', async (req, res) => {
     const bodyXml = req.body;
     if (!soapAction.includes('GetPositionInfo') && !soapAction.includes('GetTransportInfo')) {
         console.log(`[UPnP] AVTransport Action: ${soapAction}`);
+    } else {
+        const now = Date.now();
+        if (now - lastPollLogTime > 3000) {
+            lastPollLogTime = now;
+            console.log(`[UPnP Poll] ${soapAction} | state=${currentMedia.state} pos=${formatSecondsToTime(playerProgress.currentTime)}/${formatSecondsToTime(playerProgress.duration)}`);
+        }
     }
 
     let xmlResponse = '';
 
     try {
-        const parser = new xml2js.Parser({explicitArray: false});
+        const parser = new xml2js.Parser({
+            explicitArray: false,
+            tagNameProcessors: [xml2js.processors.stripPrefix]
+        });
         const parsedBody = await parser.parseStringPromise(bodyXml);
-        const envelope = parsedBody['s:Envelope'] || parsedBody['SOAP-ENV:Envelope'];
-        const body = envelope['s:Body'] || envelope['SOAP-ENV:Body'];
+        const envelope = parsedBody?.Envelope;
+        const body = envelope?.Body;
 
         if (soapAction.includes('SetAVTransportURI')) {
-            const actionNode = body['u:SetAVTransportURI'] || body['SetAVTransportURI'];
-            const uri = actionNode['CurrentURI'];
-            const metadataXml = actionNode['CurrentURIMetaData'];
+            const actionNode = body?.SetAVTransportURI;
+            const uri = actionNode?.CurrentURI || '';
+            const metadataXml = actionNode?.CurrentURIMetaData || '';
 
             const metadata = await parseMetadata(metadataXml);
             console.log(`[UPnP] Push Request! URL: ${uri}`);
@@ -407,22 +557,36 @@ app.post('/upnp/control/AVTransport', async (req, res) => {
             currentMedia.state = 'STOPPED';
             currentMedia.metadata = metadataXml;
 
-            // Start downloading in downloader
-            let extension = path.extname(new URL(uri).pathname) || '';
-            let filename = metadata.title;
-            if (extension && !filename.endsWith(extension)) {
-                filename += extension;
-            } else if (!extension) {
-                filename += '.mp4';
-            }
+            // Reset progress and stale preloaded next track for new media
+            playerProgress.currentTime = 0;
+            playerProgress.duration = 0;
+            nextMedia = { uri: '', title: '', metadata: '' };
 
-            downloader.addTask(uri, filename, metadata.creator);
+            // Start downloading in downloader
+            if (uri) {
+                let extension = '';
+                try {
+                    extension = path.extname(new URL(uri).pathname) || '';
+                } catch {
+                    extension = '';
+                }
+                let filename = metadata.title;
+                if (extension && !filename.endsWith(extension)) {
+                    filename += extension;
+                } else if (!extension) {
+                    filename += '.mp4';
+                }
+
+                downloader.addTask(uri, filename, metadata.creator);
+            }
 
             io.emit('push-received', {
                 url: uri,
                 title: metadata.title,
                 timestamp: new Date().toISOString()
             });
+
+            io.emit('media-state', currentMedia);
 
             // Notify web player to change media / track
             io.emit('play-now', {
@@ -436,6 +600,80 @@ app.post('/upnp/control/AVTransport', async (req, res) => {
 <s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
   <s:Body>
     <u:SetAVTransportURIResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"/>
+  </s:Body>
+</s:Envelope>`;
+        } else if (soapAction.includes('SetNextAVTransportURI')) {
+            const actionNode = body?.SetNextAVTransportURI;
+            const nextUri = actionNode?.NextURI || '';
+            const nextMetadataXml = actionNode?.NextURIMetaData || '';
+
+            if (!nextUri) {
+                console.log('[UPnP] Cleared Next Song');
+                nextMedia = { uri: '', title: '', metadata: '' };
+            } else {
+                const metadata = await parseMetadata(nextMetadataXml);
+                console.log(`[UPnP] Queue Next Song: ${metadata.title} (${nextUri})`);
+
+                nextMedia.uri = nextUri;
+                nextMedia.title = metadata.title;
+                nextMedia.metadata = nextMetadataXml;
+
+                // Pre-download next song in background
+                let extension = '';
+                try {
+                    extension = path.extname(new URL(nextUri).pathname) || '';
+                } catch {
+                    extension = '';
+                }
+                let filename = metadata.title;
+                if (extension && !filename.endsWith(extension)) {
+                    filename += extension;
+                } else if (!extension) {
+                    filename += '.mp4';
+                }
+                downloader.addTask(nextUri, filename, metadata.creator);
+            }
+
+            notifySubscribers();
+
+            xmlResponse = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:SetNextAVTransportURIResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"/>
+  </s:Body>
+</s:Envelope>`;
+        } else if (soapAction.includes('Next')) {
+            if (nextMedia.uri) {
+                console.log(`[UPnP] Next requested. Switching to: ${nextMedia.title}`);
+                currentMedia.uri = nextMedia.uri;
+                currentMedia.title = nextMedia.title;
+                currentMedia.metadata = nextMedia.metadata;
+                currentMedia.state = 'PLAYING';
+                playerProgress.currentTime = 0;
+                playerProgress.duration = 0;
+
+                nextMedia = { uri: '', title: '', metadata: '' };
+
+                io.emit('play-now', {
+                    url: currentMedia.uri,
+                    title: currentMedia.title,
+                    auto: true
+                });
+                io.emit('media-state', currentMedia);
+                notifySubscribers();
+            }
+
+            xmlResponse = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:NextResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"/>
+  </s:Body>
+</s:Envelope>`;
+        } else if (soapAction.includes('Previous')) {
+            xmlResponse = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:PreviousResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"/>
   </s:Body>
 </s:Envelope>`;
         } else if (soapAction.includes('Play')) {
@@ -475,8 +713,8 @@ app.post('/upnp/control/AVTransport', async (req, res) => {
   </s:Body>
 </s:Envelope>`;
         } else if (soapAction.includes('Seek')) {
-            const actionNode = body['u:Seek'] || body['Seek'];
-            const target = actionNode['Target'];
+            const actionNode = body?.Seek;
+            const target = actionNode?.Target || '';
             const seconds = parseTimeToSeconds(target);
             console.log(`[UPnP] Seek requested to: ${target} (${seconds}s)`);
 
@@ -512,13 +750,47 @@ app.post('/upnp/control/AVTransport', async (req, res) => {
     <u:GetPositionInfoResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
       <Track>1</Track>
       <TrackDuration>${duration}</TrackDuration>
-      <TrackMetaData>${currentMedia.metadata || ''}</TrackMetaData>
-      <TrackURI>${currentMedia.uri}</TrackURI>
+      <TrackMetaData>${escapeXml(currentMedia.metadata || '')}</TrackMetaData>
+      <TrackURI>${escapeXml(currentMedia.uri || '')}</TrackURI>
       <RelTime>${relTime}</RelTime>
       <AbsTime>${relTime}</AbsTime>
       <RelCount>0</RelCount>
       <AbsCount>0</AbsCount>
     </u:GetPositionInfoResponse>
+  </s:Body>
+</s:Envelope>`;
+        } else if (soapAction.includes('GetMediaInfo')) {
+            const duration = formatSecondsToTime(playerProgress.duration);
+            xmlResponse = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:GetMediaInfoResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
+      <NrTracks>1</NrTracks>
+      <MediaDuration>${duration}</MediaDuration>
+      <CurrentURI>${escapeXml(currentMedia.uri || '')}</CurrentURI>
+      <CurrentURIMetaData>${escapeXml(currentMedia.metadata || '')}</CurrentURIMetaData>
+      <NextURI>${escapeXml(nextMedia.uri || '')}</NextURI>
+      <NextURIMetaData>${escapeXml(nextMedia.metadata || '')}</NextURIMetaData>
+      <PlayMedium>NETWORK</PlayMedium>
+      <RecordMedium>NOT_IMPLEMENTED</RecordMedium>
+      <WriteStatus>NOT_IMPLEMENTED</WriteStatus>
+    </u:GetMediaInfoResponse>
+  </s:Body>
+</s:Envelope>`;
+        } else {
+            xmlResponse = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <s:Fault>
+      <faultcode>s:Client</faultcode>
+      <faultstring>UPnPError</faultstring>
+      <detail>
+        <UPnPError xmlns="urn:schemas-upnp-org:control-1-0">
+          <errorCode>401</errorCode>
+          <errorDescription>Invalid Action</errorDescription>
+        </UPnPError>
+      </detail>
+    </s:Fault>
   </s:Body>
 </s:Envelope>`;
         }
@@ -551,6 +823,139 @@ io.on('connection', (socket) => {
     console.log('[Socket] Client connected');
     socket.emit('tasks', downloader.getTasks());
     socket.emit('media-state', currentMedia);
+    socket.emit('network-interfaces', {
+        interfaces: getAllIps(),
+        currentIp: IP,
+        port: PORT
+    });
+    socket.emit('settings', {
+        selectedIp: IP,
+        downloadDir,
+        defaultDownloadDir
+    });
+
+    socket.on('refresh-interfaces', () => {
+        socket.emit('network-interfaces', {
+            interfaces: getAllIps(),
+            currentIp: IP,
+            port: PORT
+        });
+    });
+
+    socket.on('browse-download-dir', () => {
+        if (process.platform !== 'win32') {
+            socket.emit('browse-download-dir-result', {
+                ok: false,
+                error: '当前系统不支持弹出系统目录选择框，请直接手动输入路径'
+            });
+            return;
+        }
+        const escapedInitial = downloadDir.replace(/'/g, "''");
+        const psScript = `
+Add-Type -AssemblyName System.Windows.Forms
+$form = New-Object System.Windows.Forms.Form
+$form.TopMost = $true
+$dialog = New-Object System.Windows.Forms.FolderBrowserDialog
+$dialog.Description = '请选择音乐保存目录'
+$dialog.SelectedPath = '${escapedInitial}'
+$dialog.ShowNewFolderButton = $true
+$result = $dialog.ShowDialog($form)
+$form.Dispose()
+if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
+    Write-Output $dialog.SelectedPath
+}
+`;
+        execFile('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript], {timeout: 120000}, (err, stdout) => {
+            if (err) {
+                socket.emit('browse-download-dir-result', {
+                    ok: false,
+                    error: err.message
+                });
+                return;
+            }
+            const chosen = stdout.trim();
+            if (!chosen) {
+                socket.emit('browse-download-dir-result', {ok: true, canceled: true});
+                return;
+            }
+            socket.emit('browse-download-dir-result', {ok: true, path: chosen});
+        });
+    });
+
+    socket.on('save-settings', (payload: { selectedIp?: string; downloadDir?: string }) => {
+        try {
+            const ips = getAllIps();
+            const nextIp = payload?.selectedIp?.trim() || IP;
+            const ipFound = ips.find(item => item.address === nextIp);
+            if (!ipFound) {
+                socket.emit('settings-saved', {ok: false, error: `未找到网卡 IP: ${nextIp}`});
+                return;
+            }
+
+            const rawDir = payload?.downloadDir?.trim();
+            const nextDir = rawDir ? path.resolve(rawDir) : defaultDownloadDir;
+
+            downloader.setDownloadDir(nextDir);
+            downloadDir = downloader.getDownloadDir();
+
+            let ssdpOk = true;
+            let ssdpError: string | undefined;
+            if (nextIp !== IP) {
+                IP = nextIp;
+                console.log(`[Server] Switching active interface to: ${ipFound.name} (${IP})`);
+                const res = startSsdpServer(IP);
+                ssdpOk = res.ok;
+                ssdpError = res.error;
+            }
+
+            saveSettingsToDisk({
+                selectedIp: IP,
+                downloadDir
+            });
+
+            io.emit('network-interfaces', {
+                interfaces: ips,
+                currentIp: IP,
+                port: PORT
+            });
+            io.emit('settings', {
+                selectedIp: IP,
+                downloadDir,
+                defaultDownloadDir
+            });
+            socket.emit('settings-saved', {
+                ok: true,
+                ip: IP,
+                downloadDir,
+                ssdpOk,
+                error: ssdpError
+            });
+        } catch (err: any) {
+            socket.emit('settings-saved', {
+                ok: false,
+                error: err?.message || '保存设置失败'
+            });
+        }
+    });
+
+    socket.on('select-interface', (selectedIp: string) => {
+        const ips = getAllIps();
+        const found = ips.find(item => item.address === selectedIp);
+        if (!found) {
+            socket.emit('interface-switched', {ok: false, ip: IP, error: `未找到网卡 IP: ${selectedIp}`});
+            return;
+        }
+        IP = selectedIp;
+        console.log(`[Server] Switching active interface to: ${found.name} (${IP})`);
+        const result = startSsdpServer(IP);
+        saveSettingsToDisk({selectedIp: IP, downloadDir});
+        io.emit('network-interfaces', {
+            interfaces: ips,
+            currentIp: IP,
+            port: PORT
+        });
+        socket.emit('interface-switched', {ok: result.ok, ip: IP, error: result.error});
+    });
 
     socket.on('clear-queue', () => {
         downloader.clearQueue();
@@ -588,6 +993,37 @@ io.on('connection', (socket) => {
         }
     });
 
+    socket.on('player-ended', () => {
+        if (nextMedia.uri) {
+            console.log(`[Web Player Sync] Song ended. Auto switching to next preloaded song: ${nextMedia.title}`);
+            currentMedia.uri = nextMedia.uri;
+            currentMedia.title = nextMedia.title;
+            currentMedia.metadata = nextMedia.metadata;
+            currentMedia.state = 'PLAYING';
+            playerProgress.currentTime = 0;
+            playerProgress.duration = 0;
+
+            nextMedia.uri = '';
+            nextMedia.title = '';
+            nextMedia.metadata = '';
+
+            io.emit('play-now', {
+                url: currentMedia.uri,
+                title: currentMedia.title,
+                auto: true
+            });
+
+            io.emit('media-state', currentMedia);
+            notifySubscribers();
+        } else {
+            playerProgress.currentTime = playerProgress.duration;
+            currentMedia.state = 'STOPPED';
+            console.log(`[Web Player Sync] Song ended (${currentMedia.title}). State -> STOPPED, pos=${formatSecondsToTime(playerProgress.currentTime)}/${formatSecondsToTime(playerProgress.duration)}, subs=${subscriptions.size}`);
+            io.emit('media-state', currentMedia);
+            notifySubscribers();
+        }
+    });
+
     socket.on('pause-task', (id) => {
         downloader.pauseTask(id);
     });
@@ -610,31 +1046,15 @@ server.listen(PORT, '0.0.0.0', () => {
     console.log(`[HTTP Server] DLNA Service is running on http://${IP}:${PORT}/description.xml`);
     console.log(`[HTTP Server] Test Frontend is running on http://${IP}:${PORT}`);
 
-    const ssdpServer = new SsdpServer({
-        location: `http://${IP}:${PORT}/description.xml`,
-        udn: `uuid:${UUID}`,
-        allowWildcards: true,
-        ssdpSig: 'OS/Windows/10.0 UPnP/1.0 DLNADOC/1.50'
-    });
-
-    ssdpServer.addUSN('upnp:rootdevice');
-    ssdpServer.addUSN('urn:schemas-upnp-org:device:MediaRenderer:1');
-    ssdpServer.addUSN('urn:schemas-upnp-org:service:AVTransport:1');
-    ssdpServer.addUSN('urn:schemas-upnp-org:service:ConnectionManager:1');
-
-    try {
-        ssdpServer.start();
-        console.log('[SSDP Server] SSDP broadcast started successfully.');
-    } catch (err: any) {
-        console.error(`[SSDP Server] Failed to start SSDP broadcast: ${err.message}`);
-        console.error(`[SSDP Server] Note: This is usually because Windows 'SSDP Discovery' service is running and occupying port 1900.`);
-        console.error(`[SSDP Server] You can stop it by running 'net stop SSDPSRV' in Administrator Command Prompt.`);
-        console.error(`[SSDP Server] Even without SSDP broadcast, you can still test pushing using the 'test-push.js' script.`);
-    }
+    startSsdpServer(IP);
 
     process.on('SIGINT', () => {
         console.log('\n[Server] Shutting down SSDP and HTTP servers...');
-        ssdpServer.stop();
+        if (ssdpServer) {
+            try {
+                ssdpServer.stop();
+            } catch {}
+        }
         server.close(() => {
             console.log('[Server] Server stopped. Goodbye!');
             process.exit(0);
