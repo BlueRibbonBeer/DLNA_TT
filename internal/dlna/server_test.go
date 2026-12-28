@@ -13,7 +13,7 @@ import (
 
 func TestSOAPControlAndPositionInfoEscaping(t *testing.T) {
 	dl := downloader.New(t.TempDir(), nil)
-	srv := NewServer("127.0.0.1", "My Custom DLNA", dl, nil)
+	srv := NewServer("127.0.0.1", "My Custom DLNA", "11111111-2222-4333-8444-555555555555", dl, nil)
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/description.xml", srv.handleDescription)

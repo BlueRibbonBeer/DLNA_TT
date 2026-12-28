@@ -2,7 +2,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"os"
@@ -24,6 +26,7 @@ type AppSettings struct {
 	SelectedIP  string `json:"selectedIp,omitempty"`
 	DownloadDir string `json:"downloadDir,omitempty"`
 	DeviceName  string `json:"deviceName,omitempty"`
+	DeviceUUID  string `json:"deviceUuid,omitempty"`
 }
 
 type InitialState struct {
@@ -131,12 +134,22 @@ func (a *App) startup(ctx context.Context) {
 	if deviceName == "" {
 		deviceName = dlna.DefaultDeviceName
 	}
+	deviceUUID := strings.TrimSpace(saved.DeviceUUID)
+	if deviceUUID == "" {
+		deviceUUID = newUUIDv4()
+		saved.DeviceUUID = deviceUUID
+		if err := a.saveSettingsToDisk(saved); err != nil {
+			log.Printf("[App] Failed to persist generated DeviceUUID: %v", err)
+		} else {
+			log.Printf("[App] Generated unique DeviceUUID: %s", deviceUUID)
+		}
+	}
 
 	a.dl = downloader.New(dlDir, func(tasks []downloader.DownloadTask) {
 		a.Emit("tasks", tasks)
 	})
 
-	a.server = dlna.NewServer(bindIP, deviceName, a.dl, a)
+	a.server = dlna.NewServer(bindIP, deviceName, deviceUUID, a.dl, a)
 	if err := a.server.Start(); err != nil {
 		a.ssdpError = err.Error()
 		log.Printf("[App] SSDP startup warning: %v", err)
@@ -438,6 +451,7 @@ func (a *App) SaveSettings(selectedIP, downloadDir, deviceName string, autoStart
 		SelectedIP:  a.server.GetIP(),
 		DownloadDir: actualDir,
 		DeviceName:  a.server.GetDeviceName(),
+		DeviceUUID:  a.server.GetDeviceUUID(),
 	}); err != nil {
 		return SaveSettingsResult{OK: false, Error: "保存配置文件失败: " + err.Error()}
 	}
@@ -464,4 +478,13 @@ func (a *App) SaveSettings(selectedIP, downloadDir, deviceName string, autoStart
 		SSDPOK:      ssdpOK,
 		Error:       ssdpErr,
 	}
+}
+
+func newUUIDv4() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%08x-%04x-%04x-%04x-%012x",
+		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }

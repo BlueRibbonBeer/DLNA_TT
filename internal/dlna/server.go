@@ -24,7 +24,6 @@ import (
 const (
 	DefaultPort       = 38200
 	DefaultDeviceName = "DLNA TT"
-	DeviceUUID        = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
 )
 
 // NetInterface represents an active IPv4 network interface.
@@ -66,6 +65,7 @@ type Server struct {
 	ip            string
 	port          int
 	deviceName    string
+	deviceUUID    string
 	volume        int
 	muted         bool
 	currentMedia  MediaState
@@ -81,14 +81,18 @@ type Server struct {
 }
 
 // NewServer creates a new DLNA server.
-func NewServer(bindIP, deviceName string, dl *downloader.Downloader, emitter EventEmitter) *Server {
+func NewServer(bindIP, deviceName, deviceUUID string, dl *downloader.Downloader, emitter EventEmitter) *Server {
 	if strings.TrimSpace(deviceName) == "" {
 		deviceName = DefaultDeviceName
+	}
+	if strings.TrimSpace(deviceUUID) == "" {
+		deviceUUID = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
 	}
 	s := &Server{
 		ip:         bindIP,
 		port:       DefaultPort,
 		deviceName: strings.TrimSpace(deviceName),
+		deviceUUID: strings.TrimSpace(deviceUUID),
 		volume:     100,
 		muted:      false,
 		currentMedia: MediaState{
@@ -98,7 +102,7 @@ func NewServer(bindIP, deviceName string, dl *downloader.Downloader, emitter Eve
 		subs:          make(map[string]*subscription),
 		renderingSubs: make(map[string]*subscription),
 		downloader:    dl,
-		ssdp:          NewSSDPServer(DefaultPort, DeviceUUID),
+		ssdp:          NewSSDPServer(DefaultPort, strings.TrimSpace(deviceUUID)),
 		emitter:       emitter,
 		httpClient:    &http.Client{Timeout: 5 * time.Second},
 	}
@@ -170,6 +174,13 @@ func (s *Server) GetDeviceName() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.deviceName
+}
+
+// GetDeviceUUID returns this device's unique UPnP UDN UUID.
+func (s *Server) GetDeviceUUID() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.deviceUUID
 }
 
 // HasSubscribers reports whether any phone is currently subscribed to AVTransport events.
@@ -358,7 +369,7 @@ func (s *Server) emit(event string, data ...interface{}) {
 
 func (s *Server) handleDescription(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
-	_, _ = w.Write([]byte(GetDescriptionXML(s.GetIP(), s.port, DeviceUUID, s.GetDeviceName())))
+	_, _ = w.Write([]byte(GetDescriptionXML(s.GetIP(), s.port, s.deviceUUID, s.GetDeviceName())))
 }
 
 func (s *Server) handleAVTransportXML(w http.ResponseWriter, r *http.Request) {
