@@ -1,5 +1,6 @@
 node_modules/
 dist/
+build/bin/
 downloads/
 downloads1/
 settings.json

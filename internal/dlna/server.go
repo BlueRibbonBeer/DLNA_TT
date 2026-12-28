@@ -1,0 +1,872 @@
+package dlna
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"log"
+	"math/rand"
+	"net"
+	"net/http"
+	"net/url"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"dlna_tt/internal/downloader"
+)
+
+const (
+	DefaultPort = 38200
+	DeviceUUID  = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
+)
+
+// NetInterface represents an active IPv4 network interface.
+type NetInterface struct {
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+// MediaState holds the current or next DLNA media state.
+type MediaState struct {
+	URI      string `json:"uri"`
+	Title    string `json:"title"`
+	State    string `json:"state"`
+	Metadata string `json:"metadata,omitempty"`
+}
+
+// PlayerProgress holds current playback position and total duration in seconds.
+type PlayerProgress struct {
+	CurrentTime float64 `json:"currentTime"`
+	Duration    float64 `json:"duration"`
+}
+
+type subscription struct {
+	sid         string
+	callbackURL string
+	seq         int
+}
+
+// EventEmitter abstracts frontend event broadcasting (e.g. Wails runtime.EventsEmit).
+type EventEmitter interface {
+	Emit(eventName string, data ...interface{})
+}
+
+// Server hosts the HTTP UPnP/DLNA endpoints, GENA eventing, and SSDP discovery.
+type Server struct {
+	mu           sync.RWMutex
+	ip           string
+	port         int
+	currentMedia MediaState
+	nextMedia    MediaState
+	progress     PlayerProgress
+	subs         map[string]*subscription
+	downloader   *downloader.Downloader
+	ssdp         *SSDPServer
+	httpServer   *http.Server
+	emitter      EventEmitter
+	httpClient   *http.Client
+}
+
+// NewServer creates a new DLNA server.
+func NewServer(bindIP string, dl *downloader.Downloader, emitter EventEmitter) *Server {
+	s := &Server{
+		ip:   bindIP,
+		port: DefaultPort,
+		currentMedia: MediaState{
+			Title: "暂无媒体",
+			State: "STOPPED",
+		},
+		subs:       make(map[string]*subscription),
+		downloader: dl,
+		ssdp:       NewSSDPServer(DefaultPort, DeviceUUID),
+		emitter:    emitter,
+		httpClient: &http.Client{Timeout: 5 * time.Second},
+	}
+	return s
+}
+
+// Start starts the HTTP server and SSDP discovery.
+func (s *Server) Start() error {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/description.xml", s.handleDescription)
+	mux.HandleFunc("/xml/AVTransport.xml", s.handleAVTransportXML)
+	mux.HandleFunc("/xml/ConnectionManager.xml", s.handleConnectionManagerXML)
+	mux.HandleFunc("/icon.png", s.handleIcon)
+	mux.HandleFunc("/upnp/event/AVTransport", s.handleEventSub)
+	mux.HandleFunc("/upnp/control/ConnectionManager", s.handleConnectionManager)
+	mux.HandleFunc("/upnp/control/AVTransport", s.handleAVTransport)
+	mux.HandleFunc("/media/", s.handleMedia)
+
+	s.httpServer = &http.Server{
+		Addr:    fmt.Sprintf("0.0.0.0:%d", s.port),
+		Handler: mux,
+	}
+
+	go func() {
+		log.Printf("[HTTP] DLNA Service listening on http://%s:%d/description.xml", s.ip, s.port)
+		if err := s.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Printf("[HTTP] Server error: %v", err)
+		}
+	}()
+
+	return s.ssdp.Start(s.ip)
+}
+
+// Stop shuts down SSDP and HTTP servers.
+func (s *Server) Stop() {
+	s.ssdp.Stop()
+	if s.httpServer != nil {
+		_ = s.httpServer.Close()
+	}
+}
+
+// SwitchInterface updates the active IP and restarts SSDP broadcast.
+func (s *Server) SwitchInterface(newIP string) error {
+	s.mu.Lock()
+	s.ip = newIP
+	s.mu.Unlock()
+	return s.ssdp.Start(newIP)
+}
+
+// GetIP returns the currently selected IPv4 address.
+func (s *Server) GetIP() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.ip
+}
+
+// GetPort returns the HTTP port.
+func (s *Server) GetPort() int {
+	return s.port
+}
+
+// GetMediaState returns a copy of currentMedia.
+func (s *Server) GetMediaState() MediaState {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.currentMedia
+}
+
+// UpdatePlayProgress updates playback position from the frontend player.
+func (s *Server) UpdatePlayProgress(currentTime, duration float64) {
+	s.mu.Lock()
+	oldTime := s.progress.CurrentTime
+	s.progress.CurrentTime = currentTime
+	s.progress.Duration = duration
+	shouldNotify := absFloat(currentTime-oldTime) > 3
+	s.mu.Unlock()
+
+	if shouldNotify {
+		go s.notifySubscribers()
+	}
+}
+
+// UpdatePlayerState updates transport state from the frontend player.
+func (s *Server) UpdatePlayerState(state string) {
+	s.mu.Lock()
+	if s.currentMedia.State == state {
+		s.mu.Unlock()
+		return
+	}
+	s.currentMedia.State = state
+	snapshot := s.currentMedia
+	s.mu.Unlock()
+
+	log.Printf("[Web Player Sync] State -> %s", state)
+	s.emit("media-state", snapshot)
+	go s.notifySubscribers()
+}
+
+// UpdatePlayerMedia updates current URI/title when the user plays a local file.
+func (s *Server) UpdatePlayerMedia(uri, title string) {
+	s.mu.Lock()
+	s.currentMedia.URI = uri
+	s.currentMedia.Title = title
+	snapshot := s.currentMedia
+	s.mu.Unlock()
+
+	log.Printf("[Web Player Sync] Media -> %s (%s)", title, uri)
+	s.emit("media-state", snapshot)
+	go s.notifySubscribers()
+}
+
+// HandlePlayerEnded handles track completion from the frontend player.
+func (s *Server) HandlePlayerEnded() {
+	s.mu.Lock()
+	if s.nextMedia.URI != "" {
+		log.Printf("[Web Player Sync] Song ended. Auto switching to next: %s", s.nextMedia.Title)
+		s.currentMedia.URI = s.nextMedia.URI
+		s.currentMedia.Title = s.nextMedia.Title
+		s.currentMedia.Metadata = s.nextMedia.Metadata
+		s.currentMedia.State = "PLAYING"
+		s.progress = PlayerProgress{}
+		s.nextMedia = MediaState{}
+		snapshot := s.currentMedia
+		s.mu.Unlock()
+
+		s.emit("play-now", map[string]interface{}{
+			"url":   snapshot.URI,
+			"title": snapshot.Title,
+			"auto":  true,
+		})
+		s.emit("media-state", snapshot)
+		go s.notifySubscribers()
+		return
+	}
+
+	s.progress.CurrentTime = s.progress.Duration
+	s.currentMedia.State = "STOPPED"
+	snapshot := s.currentMedia
+	subsCount := len(s.subs)
+	s.mu.Unlock()
+
+	log.Printf("[Web Player Sync] Song ended (%s). State -> STOPPED, subs=%d", snapshot.Title, subsCount)
+	s.emit("media-state", snapshot)
+	go s.notifySubscribers()
+}
+
+func (s *Server) emit(event string, data ...interface{}) {
+	if s.emitter != nil {
+		s.emitter.Emit(event, data...)
+	}
+}
+
+func (s *Server) handleDescription(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+	_, _ = w.Write([]byte(GetDescriptionXML(s.GetIP(), s.port, DeviceUUID)))
+}
+
+func (s *Server) handleAVTransportXML(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+	_, _ = w.Write([]byte(AVTransportXML))
+}
+
+func (s *Server) handleConnectionManagerXML(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/xml; charset=utf-8")
+	_, _ = w.Write([]byte(ConnectionManagerXML))
+}
+
+func (s *Server) handleIcon(w http.ResponseWriter, r *http.Request) {
+	img, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=")
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Length", strconv.Itoa(len(img)))
+	_, _ = w.Write(img)
+}
+
+func (s *Server) handleMedia(w http.ResponseWriter, r *http.Request) {
+	dir := s.downloader.GetDownloadDir()
+	http.StripPrefix("/media/", http.FileServer(http.Dir(dir))).ServeHTTP(w, r)
+}
+
+func (s *Server) handleEventSub(w http.ResponseWriter, r *http.Request) {
+	method := strings.ToUpper(r.Method)
+	switch method {
+	case "SUBSCRIBE":
+		callback := r.Header.Get("CALLBACK")
+		sid := r.Header.Get("SID")
+
+		s.mu.Lock()
+		if sid == "" && callback != "" {
+			sid = fmt.Sprintf("uuid:%08x-%04x-%04x", rand.Uint32(), rand.Uint32()&0xffff, rand.Uint32()&0xffff)
+			s.subs[sid] = &subscription{
+				sid:         sid,
+				callbackURL: callback,
+				seq:         0,
+			}
+			log.Printf("[DLNA Eventing] New Subscription: %s -> %s", sid, callback)
+		} else if sid != "" {
+			sub, ok := s.subs[sid]
+			if !ok {
+				s.mu.Unlock()
+				http.Error(w, "Precondition Failed", http.StatusPreconditionFailed)
+				return
+			}
+			sub.seq = 0
+			log.Printf("[DLNA Eventing] Subscription Renewed: %s", sid)
+		} else {
+			s.mu.Unlock()
+			http.Error(w, "Bad Request", http.StatusBadRequest)
+			return
+		}
+		s.mu.Unlock()
+
+		w.Header().Set("DATE", time.Now().UTC().Format(time.RFC1123))
+		w.Header().Set("SERVER", ssdpServerSig)
+		w.Header().Set("SID", sid)
+		w.Header().Set("TIMEOUT", "Second-1800")
+		w.Header().Set("CONTENT-LENGTH", "0")
+		w.WriteHeader(http.StatusOK)
+
+		go func() {
+			time.Sleep(100 * time.Millisecond)
+			s.notifySubscribers()
+		}()
+
+	case "UNSUBSCRIBE":
+		sid := r.Header.Get("SID")
+		s.mu.Lock()
+		_, ok := s.subs[sid]
+		if ok {
+			delete(s.subs, sid)
+			log.Printf("[DLNA Eventing] Unsubscription: %s", sid)
+		}
+		s.mu.Unlock()
+		if !ok {
+			http.Error(w, "Precondition Failed", http.StatusPreconditionFailed)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+
+	default:
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleConnectionManager(w http.ResponseWriter, r *http.Request) {
+	action := r.Header.Get("SOAPACTION")
+	var respXML string
+	switch {
+	case strings.Contains(action, "GetProtocolInfo"):
+		respXML = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:GetProtocolInfoResponse xmlns:u="urn:schemas-upnp-org:service:ConnectionManager:1">
+      <Source></Source>
+      <Sink>http-get:*:audio/mpeg:*,http-get:*:audio/mp4:*,http-get:*:audio/x-ms-wma:*,http-get:*:audio/wav:*,http-get:*:audio/ogg:*,http-get:*:audio/flac:*,http-get:*:video/mp4:*,http-get:*:video/x-msvideo:*,http-get:*:video/x-matroska:*,http-get:*:video/quicktime:*</Sink>
+    </u:GetProtocolInfoResponse>
+  </s:Body>
+</s:Envelope>`
+	case strings.Contains(action, "GetCurrentConnectionIDs"):
+		respXML = `<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:GetCurrentConnectionIDsResponse xmlns:u="urn:schemas-upnp-org:service:ConnectionManager:1">
+      <ConnectionIDs>0</ConnectionIDs>
+    </u:GetCurrentConnectionIDsResponse>
+  </s:Body>
+</s:Envelope>`
+	default:
+		respXML = soapFaultXML(401, "Invalid Action")
+	}
+
+	w.Header().Set("Content-Type", `text/xml; charset="utf-8"`)
+	w.Header().Set("EXT", "")
+	_, _ = w.Write([]byte(respXML))
+}
+
+func (s *Server) handleAVTransport(w http.ResponseWriter, r *http.Request) {
+	action := r.Header.Get("SOAPACTION")
+	rawBody, _ := io.ReadAll(r.Body)
+	fields := extractSOAPFields(rawBody)
+
+	if !strings.Contains(action, "GetPositionInfo") && !strings.Contains(action, "GetTransportInfo") {
+		log.Printf("[UPnP] AVTransport Action: %s", action)
+	}
+
+	var respXML string
+
+	switch {
+	case strings.Contains(action, "SetAVTransportURI"):
+		uri := fields["CurrentURI"]
+		metaXML := fields["CurrentURIMetaData"]
+		title, creator := parseDIDLMetadata(metaXML)
+		log.Printf("[UPnP] Push Request! Title=%q Creator=%q URL=%s", title, creator, uri)
+
+		s.mu.Lock()
+		s.currentMedia = MediaState{
+			URI:      uri,
+			Title:    title,
+			State:    "STOPPED",
+			Metadata: metaXML,
+		}
+		s.progress = PlayerProgress{}
+		s.nextMedia = MediaState{}
+		snapshot := s.currentMedia
+		s.mu.Unlock()
+
+		if uri != "" {
+			filename := buildFilename(uri, title)
+			s.downloader.AddTask(uri, filename, creator)
+		}
+
+		s.emit("push-received", map[string]interface{}{
+			"url":       uri,
+			"title":     title,
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
+		})
+		s.emit("media-state", snapshot)
+		s.emit("play-now", map[string]interface{}{
+			"url":   uri,
+			"title": title,
+		})
+		go s.notifySubscribers()
+
+		respXML = soapEmptyResponse("SetAVTransportURIResponse")
+
+	case strings.Contains(action, "SetNextAVTransportURI"):
+		nextURI := fields["NextURI"]
+		nextMeta := fields["NextURIMetaData"]
+		if nextURI == "" {
+			s.mu.Lock()
+			s.nextMedia = MediaState{}
+			s.mu.Unlock()
+		} else {
+			title, creator := parseDIDLMetadata(nextMeta)
+			log.Printf("[UPnP] Queue Next Song: %s (%s)", title, nextURI)
+			s.mu.Lock()
+			s.nextMedia = MediaState{
+				URI:      nextURI,
+				Title:    title,
+				Metadata: nextMeta,
+			}
+			s.mu.Unlock()
+			s.downloader.AddTask(nextURI, buildFilename(nextURI, title), creator)
+		}
+		go s.notifySubscribers()
+		respXML = soapEmptyResponse("SetNextAVTransportURIResponse")
+
+	case strings.Contains(action, "Next"):
+		s.mu.Lock()
+		hasNext := s.nextMedia.URI != ""
+		var snapshot MediaState
+		if hasNext {
+			s.currentMedia = MediaState{
+				URI:      s.nextMedia.URI,
+				Title:    s.nextMedia.Title,
+				Metadata: s.nextMedia.Metadata,
+				State:    "PLAYING",
+			}
+			s.progress = PlayerProgress{}
+			s.nextMedia = MediaState{}
+			snapshot = s.currentMedia
+		}
+		s.mu.Unlock()
+		if hasNext {
+			s.emit("play-now", map[string]interface{}{
+				"url":   snapshot.URI,
+				"title": snapshot.Title,
+				"auto":  true,
+			})
+			s.emit("media-state", snapshot)
+			go s.notifySubscribers()
+		}
+		respXML = soapEmptyResponse("NextResponse")
+
+	case strings.Contains(action, "Previous"):
+		respXML = soapEmptyResponse("PreviousResponse")
+
+	case strings.Contains(action, "Play"):
+		s.mu.Lock()
+		s.currentMedia.State = "PLAYING"
+		snapshot := s.currentMedia
+		s.mu.Unlock()
+		s.emit("media-state", snapshot)
+		s.emit("dlna-play")
+		go s.notifySubscribers()
+		respXML = soapEmptyResponse("PlayResponse")
+
+	case strings.Contains(action, "Pause"):
+		s.mu.Lock()
+		s.currentMedia.State = "PAUSED_PLAYBACK"
+		snapshot := s.currentMedia
+		s.mu.Unlock()
+		s.emit("media-state", snapshot)
+		s.emit("dlna-pause")
+		go s.notifySubscribers()
+		respXML = soapEmptyResponse("PauseResponse")
+
+	case strings.Contains(action, "Stop"):
+		s.mu.Lock()
+		s.currentMedia.State = "STOPPED"
+		snapshot := s.currentMedia
+		s.mu.Unlock()
+		s.emit("media-state", snapshot)
+		s.emit("dlna-stop")
+		go s.notifySubscribers()
+		respXML = soapEmptyResponse("StopResponse")
+
+	case strings.Contains(action, "Seek"):
+		target := fields["Target"]
+		secs := parseTimeToSeconds(target)
+		log.Printf("[UPnP] Seek requested to: %s (%.0fs)", target, secs)
+		s.mu.Lock()
+		s.progress.CurrentTime = secs
+		s.mu.Unlock()
+		s.emit("dlna-seek", secs)
+		go s.notifySubscribers()
+		respXML = soapEmptyResponse("SeekResponse")
+
+	case strings.Contains(action, "GetTransportInfo"):
+		s.mu.RLock()
+		state := s.currentMedia.State
+		s.mu.RUnlock()
+		respXML = fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:GetTransportInfoResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
+      <CurrentTransportState>%s</CurrentTransportState>
+      <CurrentTransportStatus>OK</CurrentTransportStatus>
+      <CurrentSpeed>1</CurrentSpeed>
+    </u:GetTransportInfoResponse>
+  </s:Body>
+</s:Envelope>`, state)
+
+	case strings.Contains(action, "GetPositionInfo"):
+		s.mu.RLock()
+		cur := s.currentMedia
+		prog := s.progress
+		s.mu.RUnlock()
+		rel := formatSecondsToTime(prog.CurrentTime)
+		dur := formatSecondsToTime(prog.Duration)
+		respXML = fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:GetPositionInfoResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
+      <Track>1</Track>
+      <TrackDuration>%s</TrackDuration>
+      <TrackMetaData>%s</TrackMetaData>
+      <TrackURI>%s</TrackURI>
+      <RelTime>%s</RelTime>
+      <AbsTime>%s</AbsTime>
+      <RelCount>0</RelCount>
+      <AbsCount>0</AbsCount>
+    </u:GetPositionInfoResponse>
+  </s:Body>
+</s:Envelope>`, dur, escapeXML(cur.Metadata), escapeXML(cur.URI), rel, rel)
+
+	case strings.Contains(action, "GetMediaInfo"):
+		s.mu.RLock()
+		cur := s.currentMedia
+		nxt := s.nextMedia
+		dur := formatSecondsToTime(s.progress.Duration)
+		s.mu.RUnlock()
+		respXML = fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:GetMediaInfoResponse xmlns:u="urn:schemas-upnp-org:service:AVTransport:1">
+      <NrTracks>1</NrTracks>
+      <MediaDuration>%s</MediaDuration>
+      <CurrentURI>%s</CurrentURI>
+      <CurrentURIMetaData>%s</CurrentURIMetaData>
+      <NextURI>%s</NextURI>
+      <NextURIMetaData>%s</NextURIMetaData>
+      <PlayMedium>NETWORK</PlayMedium>
+      <RecordMedium>NOT_IMPLEMENTED</RecordMedium>
+      <WriteStatus>NOT_IMPLEMENTED</WriteStatus>
+    </u:GetMediaInfoResponse>
+  </s:Body>
+</s:Envelope>`, dur, escapeXML(cur.URI), escapeXML(cur.Metadata), escapeXML(nxt.URI), escapeXML(nxt.Metadata))
+
+	default:
+		respXML = soapFaultXML(401, "Invalid Action")
+	}
+
+	w.Header().Set("Content-Type", `text/xml; charset="utf-8"`)
+	w.Header().Set("EXT", "")
+	_, _ = w.Write([]byte(respXML))
+}
+
+func (s *Server) notifySubscribers() {
+	s.mu.Lock()
+	if len(s.subs) == 0 {
+		s.mu.Unlock()
+		return
+	}
+	cur := s.currentMedia
+	nxt := s.nextMedia
+	prog := s.progress
+	targets := make([]*subscription, 0, len(s.subs))
+	seqs := make([]int, 0, len(s.subs))
+	for _, sub := range s.subs {
+		targets = append(targets, sub)
+		seqs = append(seqs, sub.seq)
+		sub.seq++
+	}
+	s.mu.Unlock()
+
+	rel := formatSecondsToTime(prog.CurrentTime)
+	dur := formatSecondsToTime(prog.Duration)
+
+	innerEvent := fmt.Sprintf(`<Event xmlns="urn:schemas-upnp-org:metadata-1-0/AVT/">
+  <InstanceID val="0">
+    <TransportState val="%s"/>
+    <TransportStatus val="OK"/>
+    <AVTransportURI val="%s"/>
+    <AVTransportURIMetaData val="%s"/>
+    <NextAVTransportURI val="%s"/>
+    <NextAVTransportURIMetaData val="%s"/>
+    <CurrentTrackURI val="%s"/>
+    <CurrentTrackMetaData val="%s"/>
+    <CurrentTrackDuration val="%s"/>
+    <RelativeTimePosition val="%s"/>
+    <AbsoluteTimePosition val="%s"/>
+  </InstanceID>
+</Event>`,
+		cur.State,
+		escapeXML(cur.URI),
+		escapeXML(cur.Metadata),
+		escapeXML(nxt.URI),
+		escapeXML(nxt.Metadata),
+		escapeXML(cur.URI),
+		escapeXML(cur.Metadata),
+		dur, rel, rel,
+	)
+
+	body := fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<e:propertyset xmlns:e="urn:schemas-upnp-org:event-1-0">
+  <e:property>
+    <LastChange>%s</LastChange>
+  </e:property>
+</e:propertyset>`, escapeXML(innerEvent))
+
+	for i, sub := range targets {
+		rawURL := strings.TrimSpace(strings.Split(strings.NewReplacer("<", "", ">", "").Replace(sub.callbackURL), ",")[0])
+		if rawURL == "" {
+			continue
+		}
+		req, err := http.NewRequest("NOTIFY", rawURL, strings.NewReader(body))
+		if err != nil {
+			continue
+		}
+		req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
+		req.Header.Set("NT", "upnp:event")
+		req.Header.Set("NTS", "upnp:propchange")
+		req.Header.Set("SID", sub.sid)
+		req.Header.Set("SEQ", strconv.Itoa(seqs[i]))
+		req.Close = true
+
+		resp, err := s.httpClient.Do(req)
+		if err != nil {
+			msg := err.Error()
+			log.Printf("[DLNA Eventing] Failed to notify %s (%s)", sub.sid, msg)
+			if strings.Contains(msg, "refused") || strings.Contains(msg, "unreachable") {
+				s.mu.Lock()
+				delete(s.subs, sub.sid)
+				s.mu.Unlock()
+			}
+			continue
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusPreconditionFailed {
+			s.mu.Lock()
+			delete(s.subs, sub.sid)
+			s.mu.Unlock()
+		} else {
+			log.Printf("[DLNA Eventing] NOTIFY OK (%d) -> %s [state=%s, seq=%d]", resp.StatusCode, rawURL, cur.State, seqs[i])
+		}
+	}
+}
+
+// GetAllIPs returns all active non-loopback IPv4 interfaces.
+func GetAllIPs() []NetInterface {
+	var list []NetInterface
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return list
+	}
+	for _, iface := range ifaces {
+		if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addrs, err := iface.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, addr := range addrs {
+			ipNet, ok := addr.(*net.IPNet)
+			if !ok {
+				continue
+			}
+			ip4 := ipNet.IP.To4()
+			if ip4 == nil || ip4.IsLoopback() {
+				continue
+			}
+			list = append(list, NetInterface{
+				Name:    iface.Name,
+				Address: ip4.String(),
+			})
+		}
+	}
+	return list
+}
+
+// GetLocalIP picks preferredIP if active, otherwise auto-selects the best physical LAN IPv4.
+func GetLocalIP(preferredIP string) string {
+	ips := GetAllIPs()
+	if preferredIP != "" {
+		for _, item := range ips {
+			if item.Address == preferredIP {
+				return preferredIP
+			}
+		}
+	}
+	for _, item := range ips {
+		lower := strings.ToLower(item.Name)
+		isVirtual := strings.Contains(lower, "virtual") || strings.Contains(lower, "vbox") ||
+			strings.Contains(lower, "vmware") || strings.Contains(lower, "hyper-v") ||
+			strings.Contains(lower, "wsl") || strings.Contains(lower, "vethernet") ||
+			strings.Contains(lower, "tailscale") || strings.Contains(lower, "zerotier") ||
+			strings.Contains(lower, "loopback") || strings.Contains(lower, "host-only")
+		isProxy := strings.HasPrefix(item.Address, "198.18.")
+		isLAN := strings.HasPrefix(item.Address, "192.168.") || strings.HasPrefix(item.Address, "10.")
+		if !isVirtual && !isProxy && isLAN {
+			return item.Address
+		}
+	}
+	for _, item := range ips {
+		if !strings.HasPrefix(item.Address, "198.18.") {
+			return item.Address
+		}
+	}
+	if len(ips) > 0 {
+		return ips[0].Address
+	}
+	return "127.0.0.1"
+}
+
+func extractSOAPFields(raw []byte) map[string]string {
+	out := make(map[string]string)
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	var stack []string
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			break
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			stack = append(stack, t.Name.Local)
+		case xml.EndElement:
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+		case xml.CharData:
+			if len(stack) > 0 {
+				key := stack[len(stack)-1]
+				val := string(t)
+				if strings.TrimSpace(val) != "" {
+					out[key] += val
+				}
+			}
+		}
+	}
+	return out
+}
+
+func parseDIDLMetadata(metaXML string) (string, string) {
+	if strings.TrimSpace(metaXML) == "" {
+		return "Unknown Media", ""
+	}
+	fields := extractSOAPFields([]byte(metaXML))
+	title := strings.TrimSpace(fields["title"])
+	if title == "" {
+		title = "Unknown Media"
+	}
+	creator := strings.TrimSpace(fields["creator"])
+	return title, creator
+}
+
+func buildFilename(rawURL, title string) string {
+	ext := ""
+	if u, err := url.Parse(rawURL); err == nil {
+		ext = path.Ext(u.Path)
+	}
+	if ext != "" && !strings.HasSuffix(title, ext) {
+		return title + ext
+	}
+	if ext == "" {
+		return title + ".mp4"
+	}
+	return title
+}
+
+func parseTimeToSeconds(s string) float64 {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return 0
+	}
+	if strings.Contains(s, ":") {
+		parts := strings.Split(s, ":")
+		if len(parts) == 3 {
+			h, _ := strconv.ParseFloat(parts[0], 64)
+			m, _ := strconv.ParseFloat(parts[1], 64)
+			sec, _ := strconv.ParseFloat(parts[2], 64)
+			return h*3600 + m*60 + sec
+		}
+		if len(parts) == 2 {
+			m, _ := strconv.ParseFloat(parts[0], 64)
+			sec, _ := strconv.ParseFloat(parts[1], 64)
+			return m*60 + sec
+		}
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err == nil {
+		if v > 10000 {
+			return v / 1000
+		}
+		return v
+	}
+	return 0
+}
+
+func formatSecondsToTime(seconds float64) string {
+	if seconds < 0 {
+		return "00:00:00"
+	}
+	total := int(seconds)
+	h := total / 3600
+	m := (total % 3600) / 60
+	s := total % 60
+	return fmt.Sprintf("%02d:%02d:%02d", h, m, s)
+}
+
+func escapeXML(s string) string {
+	var b bytes.Buffer
+	_ = xml.EscapeText(&b, []byte(s))
+	return b.String()
+}
+
+func soapEmptyResponse(name string) string {
+	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <u:%s xmlns:u="urn:schemas-upnp-org:service:AVTransport:1"/>
+  </s:Body>
+</s:Envelope>`, name)
+}
+
+func soapFaultXML(code int, desc string) string {
+	return fmt.Sprintf(`<?xml version="1.0" encoding="utf-8"?>
+<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/" s:encodingStyle="http://schemas.xmlsoap.org/soap/encoding/">
+  <s:Body>
+    <s:Fault>
+      <faultcode>s:Client</faultcode>
+      <faultstring>UPnPError</faultstring>
+      <detail>
+        <UPnPError xmlns="urn:schemas-upnp-org:control-1-0">
+          <errorCode>%d</errorCode>
+          <errorDescription>%s</errorDescription>
+        </UPnPError>
+      </detail>
+    </s:Fault>
+  </s:Body>
+</s:Envelope>`, code, desc)
+}
+
+func absFloat(v float64) float64 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// ResolveDefaultDownloadDir returns the default downloads folder next to the executable or cwd.
+func ResolveDefaultDownloadDir(baseDir string) string {
+	return filepath.Join(baseDir, "downloads")
+}

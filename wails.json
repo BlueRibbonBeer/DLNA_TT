@@ -1,0 +1,11 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "DLNA_TT",
+  "outputfilename": "DLNA_TT",
+  "frontend:dir": "frontend",
+  "wailsjsdir": "./frontend",
+  "version": "2",
+  "author": {
+    "name": "BlueRibbonBeer"
+  }
+}

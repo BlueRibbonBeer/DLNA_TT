@@ -1,0 +1,276 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"dlna_tt/internal/dlna"
+	"dlna_tt/internal/downloader"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+type AppSettings struct {
+	SelectedIP  string `json:"selectedIp,omitempty"`
+	DownloadDir string `json:"downloadDir,omitempty"`
+}
+
+type InitialState struct {
+	Tasks              []downloader.DownloadTask `json:"tasks"`
+	MediaState         dlna.MediaState           `json:"mediaState"`
+	Interfaces         []dlna.NetInterface       `json:"interfaces"`
+	CurrentIP          string                    `json:"currentIp"`
+	Port               int                       `json:"port"`
+	DownloadDir        string                    `json:"downloadDir"`
+	DefaultDownloadDir string                    `json:"defaultDownloadDir"`
+}
+
+type SaveSettingsResult struct {
+	OK          bool   `json:"ok"`
+	IP          string `json:"ip"`
+	DownloadDir string `json:"downloadDir"`
+	SSDPOK      bool   `json:"ssdpOk"`
+	Error       string `json:"error,omitempty"`
+}
+
+type BrowseDirResult struct {
+	OK       bool   `json:"ok"`
+	Path     string `json:"path,omitempty"`
+	Canceled bool   `json:"canceled,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// App is the main Wails application struct.
+type App struct {
+	ctx                context.Context
+	baseDir            string
+	settingsPath       string
+	defaultDownloadDir string
+	dl                 *downloader.Downloader
+	server             *dlna.Server
+}
+
+// NewApp creates a new App instance.
+func NewApp() *App {
+	baseDir := resolveBaseDir()
+	return &App{
+		baseDir:            baseDir,
+		settingsPath:       filepath.Join(baseDir, "settings.json"),
+		defaultDownloadDir: dlna.ResolveDefaultDownloadDir(baseDir),
+	}
+}
+
+func resolveBaseDir() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = "."
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return cwd
+	}
+	exeDir := filepath.Dir(exe)
+	tempDir := os.TempDir()
+	if strings.HasPrefix(strings.ToLower(exeDir), strings.ToLower(tempDir)) ||
+		strings.Contains(strings.ToLower(exeDir), "go-build") {
+		return cwd
+	}
+	// If running from build/bin during local dev where go.mod is in cwd, prefer cwd if go.mod exists
+	if _, err := os.Stat(filepath.Join(cwd, "go.mod")); err == nil &&
+		strings.HasSuffix(strings.ToLower(exeDir), filepath.Join("build", "bin")) {
+		return cwd
+	}
+	return exeDir
+}
+
+func (a *App) Emit(eventName string, data ...interface{}) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, eventName, data...)
+	}
+}
+
+func (a *App) startup(ctx context.Context) {
+	a.ctx = ctx
+	saved := a.loadSettings()
+
+	dlDir := a.defaultDownloadDir
+	if strings.TrimSpace(saved.DownloadDir) != "" {
+		if abs, err := filepath.Abs(strings.TrimSpace(saved.DownloadDir)); err == nil {
+			dlDir = abs
+		}
+	}
+
+	bindIP := dlna.GetLocalIP(saved.SelectedIP)
+
+	a.dl = downloader.New(dlDir, func(tasks []downloader.DownloadTask) {
+		a.Emit("tasks", tasks)
+	})
+
+	a.server = dlna.NewServer(bindIP, a.dl, a)
+	if err := a.server.Start(); err != nil {
+		log.Printf("[App] SSDP startup warning: %v", err)
+	}
+}
+
+func (a *App) shutdown(ctx context.Context) {
+	if a.server != nil {
+		a.server.Stop()
+	}
+}
+
+func (a *App) loadSettings() AppSettings {
+	raw, err := os.ReadFile(a.settingsPath)
+	if err != nil {
+		return AppSettings{}
+	}
+	var s AppSettings
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return AppSettings{}
+	}
+	return s
+}
+
+func (a *App) saveSettingsToDisk(s AppSettings) error {
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(a.settingsPath, data, 0644)
+}
+
+// GetInitialState returns the initial state for the frontend.
+func (a *App) GetInitialState() InitialState {
+	return InitialState{
+		Tasks:              a.dl.GetTasks(),
+		MediaState:         a.server.GetMediaState(),
+		Interfaces:         dlna.GetAllIPs(),
+		CurrentIP:          a.server.GetIP(),
+		Port:               a.server.GetPort(),
+		DownloadDir:        a.dl.GetDownloadDir(),
+		DefaultDownloadDir: a.defaultDownloadDir,
+	}
+}
+
+func (a *App) ClearQueue() {
+	a.dl.ClearQueue()
+}
+
+func (a *App) PauseTask(id string) {
+	a.dl.PauseTask(id)
+}
+
+func (a *App) ResumeTask(id string) {
+	a.dl.ResumeTask(id)
+}
+
+func (a *App) RemoveTask(id string) {
+	a.dl.RemoveTask(id)
+}
+
+func (a *App) ReportPlayProgress(currentTime, duration float64) {
+	a.server.UpdatePlayProgress(currentTime, duration)
+}
+
+func (a *App) ReportPlayerStateChange(state string) {
+	a.server.UpdatePlayerState(state)
+}
+
+func (a *App) ReportPlayerMediaChange(uri, title string) {
+	a.server.UpdatePlayerMedia(uri, title)
+}
+
+func (a *App) ReportPlayerEnded() {
+	a.server.HandlePlayerEnded()
+}
+
+func (a *App) RefreshInterfaces() []dlna.NetInterface {
+	ips := dlna.GetAllIPs()
+	a.Emit("network-interfaces", map[string]interface{}{
+		"interfaces": ips,
+		"currentIp":  a.server.GetIP(),
+		"port":       a.server.GetPort(),
+	})
+	return ips
+}
+
+// BrowseDownloadDir opens the native OS folder picker dialog.
+func (a *App) BrowseDownloadDir() BrowseDirResult {
+	chosen, err := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
+		Title:            "请选择音乐保存目录",
+		DefaultDirectory: a.dl.GetDownloadDir(),
+	})
+	if err != nil {
+		return BrowseDirResult{OK: false, Error: err.Error()}
+	}
+	if strings.TrimSpace(chosen) == "" {
+		return BrowseDirResult{OK: true, Canceled: true}
+	}
+	return BrowseDirResult{OK: true, Path: chosen}
+}
+
+// SaveSettings persists network interface and download directory settings.
+func (a *App) SaveSettings(selectedIP, downloadDir string) SaveSettingsResult {
+	ips := dlna.GetAllIPs()
+	nextIP := strings.TrimSpace(selectedIP)
+	if nextIP == "" {
+		nextIP = a.server.GetIP()
+	}
+	found := false
+	for _, item := range ips {
+		if item.Address == nextIP {
+			found = true
+			break
+		}
+	}
+	if !found {
+		return SaveSettingsResult{OK: false, Error: "未找到指定的网卡 IP: " + nextIP}
+	}
+
+	nextDir := strings.TrimSpace(downloadDir)
+	if nextDir == "" {
+		nextDir = a.defaultDownloadDir
+	}
+	if err := a.dl.SetDownloadDir(nextDir); err != nil {
+		return SaveSettingsResult{OK: false, Error: "设置保存目录失败: " + err.Error()}
+	}
+	actualDir := a.dl.GetDownloadDir()
+
+	ssdpOK := true
+	var ssdpErr string
+	if nextIP != a.server.GetIP() {
+		if err := a.server.SwitchInterface(nextIP); err != nil {
+			ssdpOK = false
+			ssdpErr = err.Error()
+		}
+	}
+
+	if err := a.saveSettingsToDisk(AppSettings{
+		SelectedIP:  a.server.GetIP(),
+		DownloadDir: actualDir,
+	}); err != nil {
+		return SaveSettingsResult{OK: false, Error: "保存配置文件失败: " + err.Error()}
+	}
+
+	a.Emit("network-interfaces", map[string]interface{}{
+		"interfaces": ips,
+		"currentIp":  a.server.GetIP(),
+		"port":       a.server.GetPort(),
+	})
+	a.Emit("settings", map[string]interface{}{
+		"selectedIp":         a.server.GetIP(),
+		"downloadDir":        actualDir,
+		"defaultDownloadDir": a.defaultDownloadDir,
+	})
+
+	return SaveSettingsResult{
+		OK:          true,
+		IP:          a.server.GetIP(),
+		DownloadDir: actualDir,
+		SSDPOK:      ssdpOK,
+		Error:       ssdpErr,
+	}
+}
