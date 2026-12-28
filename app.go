@@ -132,7 +132,7 @@ func (a *App) startup(ctx context.Context) {
 	bindIP := dlna.GetLocalIP(saved.SelectedIP)
 	deviceName := strings.TrimSpace(saved.DeviceName)
 	if deviceName == "" {
-		deviceName = dlna.DefaultDeviceName
+		deviceName = dlna.GetDefaultDeviceName()
 	}
 	deviceUUID := strings.TrimSpace(saved.DeviceUUID)
 	if deviceUUID == "" {
@@ -271,7 +271,7 @@ func (a *App) GetInitialState() InitialState {
 		DownloadDir:        a.dl.GetDownloadDir(),
 		DefaultDownloadDir: a.defaultDownloadDir,
 		DeviceName:         a.server.GetDeviceName(),
-		DefaultDeviceName:  dlna.DefaultDeviceName,
+		DefaultDeviceName:  dlna.GetDefaultDeviceName(),
 		Volume:             vol,
 		Muted:              muted,
 		SSDPError:          a.ssdpError,
@@ -417,7 +417,7 @@ func (a *App) SaveSettings(selectedIP, downloadDir, deviceName string, autoStart
 
 	nextName := strings.TrimSpace(deviceName)
 	if nextName == "" {
-		nextName = dlna.DefaultDeviceName
+		nextName = dlna.GetDefaultDeviceName()
 	}
 
 	if err := setAutoStartEnabled(autoStart); err != nil {
@@ -466,7 +466,7 @@ func (a *App) SaveSettings(selectedIP, downloadDir, deviceName string, autoStart
 		"downloadDir":        actualDir,
 		"defaultDownloadDir": a.defaultDownloadDir,
 		"deviceName":         a.server.GetDeviceName(),
-		"defaultDeviceName":  dlna.DefaultDeviceName,
+		"defaultDeviceName":  dlna.GetDefaultDeviceName(),
 		"autoStart":          isAutoStartEnabled(),
 		"ssdpError":          a.ssdpError,
 	})

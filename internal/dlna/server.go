@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -80,10 +81,19 @@ type Server struct {
 	httpClient    *http.Client
 }
 
+// GetDefaultDeviceName returns "DLNA TT (<hostname>)" when hostname is available.
+func GetDefaultDeviceName() string {
+	host, err := os.Hostname()
+	if err == nil && strings.TrimSpace(host) != "" {
+		return fmt.Sprintf("%s (%s)", DefaultDeviceName, strings.TrimSpace(host))
+	}
+	return DefaultDeviceName
+}
+
 // NewServer creates a new DLNA server.
 func NewServer(bindIP, deviceName, deviceUUID string, dl *downloader.Downloader, emitter EventEmitter) *Server {
 	if strings.TrimSpace(deviceName) == "" {
-		deviceName = DefaultDeviceName
+		deviceName = GetDefaultDeviceName()
 	}
 	if strings.TrimSpace(deviceUUID) == "" {
 		deviceUUID = "f47ac10b-58cc-4372-a567-0e02b2c3d479"
@@ -160,7 +170,7 @@ func (s *Server) SwitchInterface(newIP string) error {
 func (s *Server) SetDeviceName(name string) error {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
-		trimmed = DefaultDeviceName
+		trimmed = GetDefaultDeviceName()
 	}
 	s.mu.Lock()
 	s.deviceName = trimmed
