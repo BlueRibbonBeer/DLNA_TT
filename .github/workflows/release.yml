@@ -23,6 +23,11 @@ jobs:
             platform: linux/amd64
             artifact: build/bin/DLNA_TT
             asset_name: DLNA_TT-linux-amd64
+          - os: ubuntu-22.04
+            platform: linux/amd64-headless
+            headless: true
+            artifact: build/bin/DLNA_TT-headless
+            asset_name: DLNA_TT-linux-amd64-headless
 
     runs-on: ${{ matrix.os }}
 
@@ -36,12 +41,13 @@ jobs:
           go-version: '1.24'
 
       - name: Install Linux dependencies
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && !matrix.headless
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.0-dev libayatana-appindicator3-dev
 
       - name: Install Wails CLI
+        if: "!matrix.headless"
         shell: bash
         run: |
           go install github.com/wailsapp/wails/v2/cmd/wails@latest
@@ -51,8 +57,16 @@ jobs:
         run: go test ./...
 
       - name: Build Wails app
+        if: "!matrix.headless"
         shell: bash
         run: wails build -platform ${{ matrix.platform }}
+
+      - name: Build Headless Linux app
+        if: matrix.headless
+        shell: bash
+        run: |
+          mkdir -p build/bin
+          go build -tags headless -o build/bin/DLNA_TT-headless .
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
