@@ -137,7 +137,7 @@
 
 			<!-- 2. 合并后的播放器与操作控制卡片 -->
 			<div id="local-player-card" class="card">
-				<div class="card-header">
+				<div class="card-header" style="margin-bottom:12px;">
 					<h2 class="card-title">播放器</h2>
 					<select id="play-mode-select" class="select-compact" title="本地播完后的自动切歌模式（非手机投屏控制时生效）">
 						<option value="sequence">列表顺序</option>
@@ -146,69 +146,79 @@
 						<option value="stop">播完停止</option>
 					</select>
 				</div>
-				<div class="now-playing-row" style="margin-bottom:0;">
-					<div class="cover-box cover-box-sm">
-						<svg id="media-cover-fallback" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-							<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-							      d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"/>
-						</svg>
-						<img id="media-cover" src="" alt="封面" class="cover-img hidden">
-					</div>
-					<div class="flex-1">
-						<div id="media-title" class="media-title-text" style="font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">暂无媒体</div>
-						<div id="media-artist" class="media-artist-text hidden"></div>
-					</div>
-				</div>
+
 				<audio id="local-audio" class="hidden"></audio>
-				<div id="custom-audio-player" class="custom-player hidden">
-					<div class="cp-top">
-						<button id="cp-play-btn" type="button" class="cp-play-btn" title="播放 / 暂停">
-							<svg id="cp-icon-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
-								<path d="M8 5v14l11-7z"/>
+
+				<div class="custom-player">
+					<!-- 封面与歌名集成在播放器内部 -->
+					<div class="cp-media-row">
+						<div class="cover-box cover-box-sm">
+							<svg id="media-cover-fallback" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+								      d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"/>
 							</svg>
-							<svg id="cp-icon-pause" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" class="hidden">
-								<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
-							</svg>
-						</button>
-						<div class="cp-progress-wrap">
-							<input id="cp-seek" type="range" min="0" max="100" value="0" step="0.1" class="cp-range">
-							<div class="cp-times">
-								<span id="cp-time-cur">00:00</span>
-								<span id="cp-time-dur">00:00</span>
-							</div>
+							<img id="media-cover" src="" alt="封面" class="cover-img hidden">
+						</div>
+						<div class="cp-meta">
+							<div id="media-title" class="cp-title">暂无媒体</div>
+							<div id="media-artist" class="cp-artist hidden"></div>
 						</div>
 					</div>
-					<div class="cp-bottom">
+
+					<video id="local-video" controls class="player-video hidden"></video>
+
+					<!-- 音频进度条 -->
+					<div id="custom-audio-progress" class="cp-progress-wrap hidden">
+						<input id="cp-seek" type="range" min="0" max="100" value="0" step="0.1" class="cp-range">
+						<div class="cp-times">
+							<span id="cp-time-cur">00:00</span>
+							<span id="cp-time-dur">00:00</span>
+						</div>
+					</div>
+
+					<!-- 集成上一曲 / 播放暂停 / 下一曲 + 音量条 -->
+					<div class="cp-controls-row">
+						<div class="cp-transport">
+							<button id="btn-prev-track" type="button" class="cp-step-btn"
+							        title="上一曲（本地队列）">
+								<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+									<path d="M6 6h2v12H6zm3.5 6l8.5 6V6z"/>
+								</svg>
+							</button>
+							<button id="cp-play-btn" type="button" class="cp-play-btn" title="播放 / 暂停">
+								<svg id="cp-icon-play" width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
+									<path d="M8 5v14l11-7z"/>
+								</svg>
+								<svg id="cp-icon-pause" width="16" height="16" viewBox="0 0 24 24" fill="currentColor" class="hidden">
+									<path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/>
+								</svg>
+							</button>
+							<button id="btn-next-track" type="button" class="cp-step-btn"
+							        title="下一曲 / 触发手机推送下一曲">
+								<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+									<path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/>
+								</svg>
+							</button>
+						</div>
+
 						<div class="cp-vol-wrap">
 							<button id="cp-mute-btn" type="button" class="cp-icon-btn" title="静音 / 取消静音">
-								<svg id="cp-icon-vol" width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<svg id="cp-icon-vol" width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24">
 									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
 									      d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07"/>
 								</svg>
-								<svg id="cp-icon-muted" width="16" height="16" fill="none" stroke="currentColor" viewBox="0 0 24 24" class="hidden">
+								<svg id="cp-icon-muted" width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" class="hidden">
 									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
 									      d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"/>
 								</svg>
 							</button>
 							<input id="cp-vol" type="range" min="0" max="100" value="100" class="cp-range cp-vol-range">
+							<span id="cp-vol-pct" class="cp-vol-pct">100%</span>
 						</div>
-						<button id="cp-speed-btn" type="button" class="cp-speed-btn" title="切换播放倍速">1.0x</button>
 					</div>
 				</div>
-				<video id="local-video" controls class="player-video hidden"></video>
-				<div class="btn-row" style="margin-top:12px;">
-					<button id="btn-prev-track" type="button"
-					        title="播放本地已下载队列中的上一首（DLNA 协议不支持反向控制手机歌单上一首）"
-					        class="btn btn-secondary btn-sm flex-1">
-						⏮ 上一曲
-					</button>
-					<button id="btn-next-track" type="button"
-					        title="切到预加载下一曲，或向手机发送播完通知以触发自动下一曲"
-					        class="btn btn-soft btn-sm flex-1">
-						⏭ 下一曲
-					</button>
-				</div>
-				<div style="border-top:1px solid #e2e8f0;margin-top:14px;padding-top:12px;" class="btn-stack">
+
+				<div style="margin-top:12px;" class="btn-stack">
 					<button id="btn-open-download-dir" type="button" class="btn btn-primary btn-sm btn-full">
 						打开下载文件夹
 					</button>
@@ -760,6 +770,8 @@
         const volPct = Math.round((audioEl.muted ? 0 : audioEl.volume) * 100);
         volEl.value = volPct;
         volEl.style.background = `linear-gradient(to right, #0d9488 ${volPct}%, #e2e8f0 ${volPct}%)`;
+        const volPctEl = document.getElementById('cp-vol-pct');
+        if (volPctEl) volPctEl.textContent = `${volPct}%`;
         if (audioEl.muted || volPct === 0) {
             iconVol.classList.add('hidden');
             iconMuted.classList.remove('hidden');
@@ -781,7 +793,7 @@
         const playerTitle = document.getElementById('media-title');
         const playerArtist = document.getElementById('media-artist');
         const audioEl = document.getElementById('local-audio');
-        const customAudio = document.getElementById('custom-audio-player');
+        const audioProgress = document.getElementById('custom-audio-progress');
         const videoEl = document.getElementById('local-video');
 
         if (fromRemote) {
@@ -812,7 +824,7 @@
         const playableUrl = resolvePlayableUrl(mediaUrl, activeMediaType);
 
         if (isVideo) {
-            customAudio.classList.add('hidden');
+            audioProgress.classList.add('hidden');
             audioEl.pause();
             audioEl.removeAttribute('src');
 
@@ -850,7 +862,7 @@
             audioEl.src = playableUrl;
             audioEl.volume = Math.max(0, Math.min(1, currentVolume / 100));
             audioEl.muted = !!currentMuted;
-            customAudio.classList.remove('hidden');
+            audioProgress.classList.remove('hidden');
             updateCustomAudioUI();
             audioEl.play().catch(e => {
                 if (e && e.name === 'NotAllowedError') {
@@ -899,14 +911,12 @@
     // Custom audio player controls
     const cpSeek = document.getElementById('cp-seek');
     const cpVol = document.getElementById('cp-vol');
-    const cpSpeedBtn = document.getElementById('cp-speed-btn');
-    const speeds = [1.0, 1.25, 1.5, 2.0, 0.75];
-    let speedIdx = 0;
 
     document.getElementById('cp-play-btn').addEventListener('click', () => {
-        if (!audioEl.getAttribute('src')) return;
-        if (audioEl.paused) audioEl.play().catch(() => {});
-        else audioEl.pause();
+        const active = getActivePlayer();
+        if (!active) return;
+        if (active.paused) active.play().catch(() => {});
+        else active.pause();
     });
 
     cpSeek.addEventListener('input', () => {
@@ -926,22 +936,19 @@
     });
 
     document.getElementById('cp-mute-btn').addEventListener('click', () => {
-        audioEl.muted = !audioEl.muted;
+        const nextMuted = !audioEl.muted;
+        audioEl.muted = nextMuted;
+        videoEl.muted = nextMuted;
         updateCustomAudioUI();
     });
 
     cpVol.addEventListener('input', () => {
         const v = Math.max(0, Math.min(100, parseInt(cpVol.value, 10) || 0));
         audioEl.muted = v === 0;
+        videoEl.muted = v === 0;
         audioEl.volume = v / 100;
+        videoEl.volume = v / 100;
         updateCustomAudioUI();
-    });
-
-    cpSpeedBtn.addEventListener('click', () => {
-        speedIdx = (speedIdx + 1) % speeds.length;
-        const rate = speeds[speedIdx];
-        audioEl.playbackRate = rate;
-        cpSpeedBtn.textContent = `${rate}x`;
     });
 
     [audioEl, videoEl].forEach(el => {
