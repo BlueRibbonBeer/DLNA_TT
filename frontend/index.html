@@ -1172,7 +1172,7 @@
     [audioEl, videoEl].forEach(el => {
         el.addEventListener('timeupdate', () => {
             if (el === audioEl) updateCustomAudioUI();
-            if (isHeadless || !isElActive(el) || isDLNASeeking || !AppAPI()) return;
+            if ((isHeadless && !chkSync.checked) || !isElActive(el) || isDLNASeeking || !AppAPI()) return;
             AppAPI().ReportPlayProgress(el.currentTime, el.duration || 0);
         });
 
@@ -1182,25 +1182,25 @@
 
         el.addEventListener('seeked', () => {
             if (el === audioEl) updateCustomAudioUI();
-            if (isHeadless || !isElActive(el) || isDLNASeeking || !AppAPI()) return;
+            if ((isHeadless && !chkSync.checked) || !isElActive(el) || isDLNASeeking || !AppAPI()) return;
             AppAPI().ReportPlayProgress(el.currentTime, el.duration || 0);
         });
 
         el.addEventListener('play', () => {
             if (el === audioEl) updateCustomAudioUI();
-            if (isHeadless || !isElActive(el) || isDLNASeeking || !AppAPI()) return;
+            if ((isHeadless && !chkSync.checked) || !isElActive(el) || isDLNASeeking || !AppAPI()) return;
             AppAPI().ReportPlayerStateChange('PLAYING');
         });
 
         el.addEventListener('pause', () => {
             if (el === audioEl) updateCustomAudioUI();
-            if (isHeadless || !isElActive(el) || isDLNASeeking || el.ended || !AppAPI()) return;
+            if ((isHeadless && !chkSync.checked) || !isElActive(el) || isDLNASeeking || el.ended || !AppAPI()) return;
             AppAPI().ReportPlayerStateChange('PAUSED_PLAYBACK');
         });
 
         el.addEventListener('ended', async () => {
             if (el === audioEl) updateCustomAudioUI();
-            if (isHeadless || !isElActive(el) || !AppAPI()) return;
+            if ((isHeadless && !chkSync.checked) || !isElActive(el) || !AppAPI()) return;
             const hasPhone = await AppAPI().HasSubscribers();
             if (hasPhone) {
                 AppAPI().ReportPlayerEnded();
