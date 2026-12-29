@@ -24,9 +24,23 @@
 			</label>
 			<button id="btn-open-logs" class="btn-header" type="button">运行日志</button>
 			<button id="btn-open-settings" class="btn-header" type="button">设置</button>
-			<button id="btn-hide-tray" class="btn-header" type="button" title="隐藏到系统托盘（关闭窗口也会隐藏到托盘）">
-				最小化到托盘
-			</button>
+			<div id="win-controls" class="win-controls">
+				<button id="btn-win-min" class="win-btn" type="button" title="最小化">
+					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+						<path d="M5 12h14"/>
+					</svg>
+				</button>
+				<button id="btn-win-max" class="win-btn" type="button" title="最大化 / 还原">
+					<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+						<rect x="4" y="4" width="16" height="16" rx="2"/>
+					</svg>
+				</button>
+				<button id="btn-hide-tray" class="win-btn win-btn-close" type="button" title="最小化到托盘">
+					<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+						<path d="M18 6L6 18M6 6l12 12"/>
+					</svg>
+				</button>
+			</div>
 		</div>
 	</div>
 </header>
@@ -305,7 +319,7 @@
     const AppAPI = () => Bridge;
 
     if (!isWails) {
-        document.getElementById('btn-hide-tray').classList.add('hidden');
+        document.getElementById('win-controls').classList.add('hidden');
         document.getElementById('btn-browse-dir').classList.add('hidden');
     }
 
@@ -397,6 +411,12 @@
     }
 
     btnOpenSettings.addEventListener('click', openSettingsModal);
+    document.getElementById('btn-win-min').addEventListener('click', () => {
+        if (isWails && window.runtime) window.runtime.WindowMinimise();
+    });
+    document.getElementById('btn-win-max').addEventListener('click', () => {
+        if (isWails && window.runtime) window.runtime.WindowToggleMaximise();
+    });
     document.getElementById('btn-hide-tray').addEventListener('click', () => {
         if (AppAPI()) AppAPI().HideToTray();
     });
