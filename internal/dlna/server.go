@@ -35,12 +35,13 @@ type NetInterface struct {
 
 // MediaState holds the current or next DLNA media state.
 type MediaState struct {
-	URI      string `json:"uri"`
-	Title    string `json:"title"`
-	Creator  string `json:"creator,omitempty"`
-	AlbumArt string `json:"albumArt,omitempty"`
-	State    string `json:"state"`
-	Metadata string `json:"metadata,omitempty"`
+	URI       string `json:"uri"`
+	Title     string `json:"title"`
+	Creator   string `json:"creator,omitempty"`
+	AlbumArt  string `json:"albumArt,omitempty"`
+	MediaType string `json:"mediaType,omitempty"` // "audio" or "video"
+	State     string `json:"state"`
+	Metadata  string `json:"metadata,omitempty"`
 }
 
 // PlayerProgress holds current playback position and total duration in seconds.
@@ -143,6 +144,7 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/upnp/control/RenderingControl", s.handleRenderingControl)
 	mux.HandleFunc("/media/", s.handleMedia)
 	mux.HandleFunc("/media-cover", s.handleMediaCover)
+	mux.HandleFunc("/proxy", s.handleProxy)
 	s.mu.RLock()
 	extra := s.extraRoutes
 	s.mu.RUnlock()
@@ -320,11 +322,12 @@ func (s *Server) HandlePlayerEnded() {
 		s.mu.Unlock()
 
 		s.emit("play-now", map[string]interface{}{
-			"url":      snapshot.URI,
-			"title":    snapshot.Title,
-			"creator":  snapshot.Creator,
-			"albumArt": snapshot.AlbumArt,
-			"auto":     true,
+			"url":       snapshot.URI,
+			"title":     snapshot.Title,
+			"creator":   snapshot.Creator,
+			"albumArt":  snapshot.AlbumArt,
+			"mediaType": snapshot.MediaType,
+			"auto":      true,
 		})
 		s.emit("media-state", snapshot)
 		go s.notifySubscribers()
@@ -439,6 +442,41 @@ func (s *Server) handleMediaCover(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("Cache-Control", "max-age=3600")
 	_, _ = w.Write(data)
+}
+
+func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
+	target := strings.TrimSpace(r.URL.Query().Get("url"))
+	if target == "" || (!strings.HasPrefix(target, "http://") && !strings.HasPrefix(target, "https://")) {
+		http.Error(w, "Invalid url", http.StatusBadRequest)
+		return
+	}
+
+	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target, nil)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+	if rng := r.Header.Get("Range"); rng != "" {
+		req.Header.Set("Range", rng)
+	}
+
+	proxyClient := &http.Client{Timeout: 0}
+	resp, err := proxyClient.Do(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
+	for _, hdr := range []string{"Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"} {
+		if v := resp.Header.Get(hdr); v != "" {
+			w.Header().Set(hdr, v)
+		}
+	}
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 func (s *Server) handleEventSub(w http.ResponseWriter, r *http.Request) {
@@ -700,17 +738,19 @@ func (s *Server) handleAVTransport(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(action, "SetAVTransportURI"):
 		uri := fields["CurrentURI"]
 		metaXML := fields["CurrentURIMetaData"]
-		title, creator, albumArt := parseDIDLMetadata(metaXML)
-		log.Printf("[UPnP] Push Request! Title=%q Creator=%q URL=%s", title, creator, uri)
+		title, creator, albumArt, upnpClass := parseDIDLMetadata(metaXML)
+		mediaType := detectMediaType(uri, upnpClass)
+		log.Printf("[UPnP] Push Request! Type=%s Title=%q Creator=%q URL=%s", mediaType, title, creator, uri)
 
 		s.mu.Lock()
 		s.currentMedia = MediaState{
-			URI:      uri,
-			Title:    title,
-			Creator:  creator,
-			AlbumArt: albumArt,
-			State:    "STOPPED",
-			Metadata: metaXML,
+			URI:       uri,
+			Title:     title,
+			Creator:   creator,
+			AlbumArt:  albumArt,
+			MediaType: mediaType,
+			State:     "STOPPED",
+			Metadata:  metaXML,
 		}
 		s.progress = PlayerProgress{}
 		s.nextMedia = MediaState{}
@@ -718,21 +758,23 @@ func (s *Server) handleAVTransport(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 
 		if uri != "" {
-			filename := buildFilename(uri, title)
+			filename := buildFilename(uri, title, mediaType)
 			s.downloader.AddTask(uri, filename, creator)
 		}
 
 		s.emit("push-received", map[string]interface{}{
 			"url":       uri,
 			"title":     title,
+			"mediaType": mediaType,
 			"timestamp": time.Now().UTC().Format(time.RFC3339),
 		})
 		s.emit("media-state", snapshot)
 		s.emit("play-now", map[string]interface{}{
-			"url":      uri,
-			"title":    title,
-			"creator":  creator,
-			"albumArt": albumArt,
+			"url":       uri,
+			"title":     title,
+			"creator":   creator,
+			"albumArt":  albumArt,
+			"mediaType": mediaType,
 		})
 		go s.notifySubscribers()
 
@@ -746,18 +788,20 @@ func (s *Server) handleAVTransport(w http.ResponseWriter, r *http.Request) {
 			s.nextMedia = MediaState{}
 			s.mu.Unlock()
 		} else {
-			title, creator, albumArt := parseDIDLMetadata(nextMeta)
-			log.Printf("[UPnP] Queue Next Song: %s (%s)", title, nextURI)
+			title, creator, albumArt, upnpClass := parseDIDLMetadata(nextMeta)
+			mediaType := detectMediaType(nextURI, upnpClass)
+			log.Printf("[UPnP] Queue Next: [%s] %s (%s)", mediaType, title, nextURI)
 			s.mu.Lock()
 			s.nextMedia = MediaState{
-				URI:      nextURI,
-				Title:    title,
-				Creator:  creator,
-				AlbumArt: albumArt,
-				Metadata: nextMeta,
+				URI:       nextURI,
+				Title:     title,
+				Creator:   creator,
+				AlbumArt:  albumArt,
+				MediaType: mediaType,
+				Metadata:  nextMeta,
 			}
 			s.mu.Unlock()
-			s.downloader.AddTask(nextURI, buildFilename(nextURI, title), creator)
+			s.downloader.AddTask(nextURI, buildFilename(nextURI, title, mediaType), creator)
 		}
 		go s.notifySubscribers()
 		respXML = soapEmptyResponse("SetNextAVTransportURIResponse")
@@ -768,12 +812,13 @@ func (s *Server) handleAVTransport(w http.ResponseWriter, r *http.Request) {
 		var snapshot MediaState
 		if hasNext {
 			s.currentMedia = MediaState{
-				URI:      s.nextMedia.URI,
-				Title:    s.nextMedia.Title,
-				Creator:  s.nextMedia.Creator,
-				AlbumArt: s.nextMedia.AlbumArt,
-				Metadata: s.nextMedia.Metadata,
-				State:    "PLAYING",
+				URI:       s.nextMedia.URI,
+				Title:     s.nextMedia.Title,
+				Creator:   s.nextMedia.Creator,
+				AlbumArt:  s.nextMedia.AlbumArt,
+				MediaType: s.nextMedia.MediaType,
+				Metadata:  s.nextMedia.Metadata,
+				State:     "PLAYING",
 			}
 			s.progress = PlayerProgress{}
 			s.nextMedia = MediaState{}
@@ -782,11 +827,12 @@ func (s *Server) handleAVTransport(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		if hasNext {
 			s.emit("play-now", map[string]interface{}{
-				"url":      snapshot.URI,
-				"title":    snapshot.Title,
-				"creator":  snapshot.Creator,
-				"albumArt": snapshot.AlbumArt,
-				"auto":     true,
+				"url":       snapshot.URI,
+				"title":     snapshot.Title,
+				"creator":   snapshot.Creator,
+				"albumArt":  snapshot.AlbumArt,
+				"mediaType": snapshot.MediaType,
+				"auto":      true,
 			})
 			s.emit("media-state", snapshot)
 			go s.notifySubscribers()
@@ -1098,9 +1144,9 @@ func extractSOAPFields(raw []byte) map[string]string {
 	return out
 }
 
-func parseDIDLMetadata(metaXML string) (string, string, string) {
+func parseDIDLMetadata(metaXML string) (string, string, string, string) {
 	if strings.TrimSpace(metaXML) == "" {
-		return "Unknown Media", "", ""
+		return "Unknown Media", "", "", ""
 	}
 	fields := extractSOAPFields([]byte(metaXML))
 	title := strings.TrimSpace(fields["title"])
@@ -1109,10 +1155,35 @@ func parseDIDLMetadata(metaXML string) (string, string, string) {
 	}
 	creator := strings.TrimSpace(fields["creator"])
 	albumArt := strings.TrimSpace(fields["albumArtURI"])
-	return title, creator, albumArt
+	upnpClass := strings.TrimSpace(fields["class"])
+	return title, creator, albumArt, upnpClass
 }
 
-func buildFilename(rawURL, title string) string {
+func detectMediaType(rawURL, upnpClass string) string {
+	lowerClass := strings.ToLower(upnpClass)
+	if strings.Contains(lowerClass, "videoitem") {
+		return "video"
+	}
+	if strings.Contains(lowerClass, "audioitem") || strings.Contains(lowerClass, "musictrack") {
+		return "audio"
+	}
+	lowerURL := strings.ToLower(rawURL)
+	if u, err := url.Parse(rawURL); err == nil {
+		ext := strings.ToLower(path.Ext(u.Path))
+		switch ext {
+		case ".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v", ".ts", ".m3u8", ".flv":
+			return "video"
+		case ".mp3", ".m4a", ".flac", ".wav", ".ogg", ".aac", ".wma":
+			return "audio"
+		}
+	}
+	if strings.Contains(lowerURL, "video") || strings.Contains(lowerURL, "mime=video") {
+		return "video"
+	}
+	return "audio"
+}
+
+func buildFilename(rawURL, title, mediaType string) string {
 	ext := ""
 	if u, err := url.Parse(rawURL); err == nil {
 		ext = path.Ext(u.Path)
@@ -1121,7 +1192,10 @@ func buildFilename(rawURL, title string) string {
 		return title + ext
 	}
 	if ext == "" {
-		return title + ".mp4"
+		if mediaType == "video" {
+			return title + ".mp4"
+		}
+		return title + ".mp3"
 	}
 	return title
 }
