@@ -1202,7 +1202,8 @@
             if (el === audioEl) updateCustomAudioUI();
             if ((isHeadless && !chkSync.checked) || !isElActive(el) || !AppAPI()) return;
             const hasPhone = await AppAPI().HasSubscribers();
-            if (hasPhone) {
+            const isLocalTrack = !!(latestMedia && latestMedia.uri && latestMedia.uri.includes('/media/'));
+            if (hasPhone || !isLocalTrack) {
                 AppAPI().ReportPlayerEnded();
                 return;
             }
@@ -1260,7 +1261,8 @@
     document.getElementById('btn-next-track').addEventListener('click', async () => {
         if (!AppAPI()) return;
         const hasPhone = await AppAPI().HasSubscribers();
-        if (!hasPhone) {
+        const isLocalTrack = !!(latestMedia && latestMedia.uri && latestMedia.uri.includes('/media/'));
+        if (!hasPhone && isLocalTrack) {
             const completed = latestTasks.filter(t => t.status === 'completed');
             if (completed.length > 0) {
                 const curIdx = completed.findIndex(isTaskActive);
