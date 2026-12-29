@@ -759,7 +759,7 @@ func (s *Server) handleAVTransport(w http.ResponseWriter, r *http.Request) {
 
 		if uri != "" {
 			filename := buildFilename(uri, title, mediaType)
-			s.downloader.AddTask(uri, filename, creator)
+			s.downloader.AddTask(uri, filename, creator, albumArt)
 		}
 
 		s.emit("push-received", map[string]interface{}{
@@ -801,7 +801,7 @@ func (s *Server) handleAVTransport(w http.ResponseWriter, r *http.Request) {
 				Metadata:  nextMeta,
 			}
 			s.mu.Unlock()
-			s.downloader.AddTask(nextURI, buildFilename(nextURI, title, mediaType), creator)
+			s.downloader.AddTask(nextURI, buildFilename(nextURI, title, mediaType), creator, albumArt)
 		}
 		go s.notifySubscribers()
 		respXML = soapEmptyResponse("SetNextAVTransportURIResponse")

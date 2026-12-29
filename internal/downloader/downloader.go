@@ -33,6 +33,7 @@ type DownloadTask struct {
 	URL             string `json:"url"`
 	Filename        string `json:"filename"`
 	Creator         string `json:"creator,omitempty"`
+	AlbumArt        string `json:"albumArt,omitempty"`
 	Status          string `json:"status"` // pending, downloading, completed, failed, paused
 	Progress        int    `json:"progress"`
 	TotalBytes      int64  `json:"totalBytes"`
@@ -179,7 +180,7 @@ func (d *Downloader) notify() {
 }
 
 // AddTask enqueues a media download with local file & ID3 artist deduplication.
-func (d *Downloader) AddTask(rawURL, filename, creator string) {
+func (d *Downloader) AddTask(rawURL, filename, creator, albumArt string) {
 	d.mu.Lock()
 	for _, t := range d.queue {
 		if t.URL == rawURL {
@@ -247,6 +248,7 @@ func (d *Downloader) AddTask(rawURL, filename, creator string) {
 		URL:             rawURL,
 		Filename:        cleanName,
 		Creator:         creator,
+		AlbumArt:        strings.TrimSpace(albumArt),
 		Status:          status,
 		Progress:        progress,
 		TotalBytes:      localSize,
@@ -404,7 +406,7 @@ func (d *Downloader) downloadOne(task *DownloadTask, dir string) {
 	_ = out.Close()
 
 	if strings.HasSuffix(strings.ToLower(task.Filename), ".mp3") {
-		writeMP3Tags(filePath, strings.TrimSuffix(task.Filename, filepath.Ext(task.Filename)), task.Creator)
+		writeMP3Tags(filePath, strings.TrimSuffix(task.Filename, filepath.Ext(task.Filename)), task.Creator, task.AlbumArt)
 	}
 
 	d.mu.Lock()
@@ -523,7 +525,7 @@ func ReadMP3Cover(filePath string) ([]byte, string) {
 	return nil, ""
 }
 
-func writeMP3Tags(filePath, title, artist string) {
+func writeMP3Tags(filePath, title, artist, albumArtURL string) {
 	tag, err := id3v2.Open(filePath, id3v2.Options{Parse: true})
 	if err != nil {
 		return
@@ -536,11 +538,54 @@ func writeMP3Tags(filePath, title, artist string) {
 	if artist != "" {
 		tag.SetArtist(artist)
 	}
+	if albumArtURL != "" && (strings.HasPrefix(albumArtURL, "http://") || strings.HasPrefix(albumArtURL, "https://")) {
+		if imgData, mime := fetchCoverBytes(albumArtURL); len(imgData) > 0 {
+			tag.AddAttachedPicture(id3v2.PictureFrame{
+				Encoding:    id3v2.EncodingUTF8,
+				MimeType:    mime,
+				PictureType: id3v2.PTFrontCover,
+				Description: "Front cover",
+				Picture:     imgData,
+			})
+			log.Printf("[Downloader] Embedded album cover (%s, %d bytes) into %s", mime, len(imgData), filepath.Base(filePath))
+		}
+	}
 	if err := tag.Save(); err != nil {
 		log.Printf("[Downloader] Failed to write ID3 tags to %s: %v", filepath.Base(filePath), err)
 	} else {
 		log.Printf("[Downloader] ID3 tags written to %s.", filepath.Base(filePath))
 	}
+}
+
+func fetchCoverBytes(rawURL string) ([]byte, string) {
+	client := &http.Client{Timeout: 10 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, ""
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0")
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Printf("[Downloader] Failed to fetch album cover (%s): %v", rawURL, err)
+		return nil, ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, ""
+	}
+	// Cap cover download at 10 MB
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
+	if err != nil || len(data) == 0 {
+		return nil, ""
+	}
+	mime := strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0])
+	if !strings.HasPrefix(mime, "image/") {
+		mime = http.DetectContentType(data)
+		if !strings.HasPrefix(mime, "image/") {
+			mime = "image/jpeg"
+		}
+	}
+	return data, mime
 }
 
 func randomID() string {
