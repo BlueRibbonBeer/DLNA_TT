@@ -236,10 +236,7 @@ func (p *MPVPlayer) readEvents(conn net.Conn) {
 					p.cb.OnStateChange("STOPPED")
 				}
 			} else if msg.Reason == "error" {
-				log.Printf("[MPV] Playback error ended")
-				if p.cb.OnStateChange != nil {
-					p.cb.OnStateChange("STOPPED")
-				}
+				log.Printf("[MPV] Playback error ended (keeping DLNA state)")
 			}
 		}
 	}
