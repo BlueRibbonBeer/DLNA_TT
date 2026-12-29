@@ -11,9 +11,6 @@ import (
 //go:embed all:frontend
 var assets embed.FS
 
-//go:embed build/windows/icon.ico
-var trayIcon []byte
-
 func main() {
 	app := NewApp(trayIcon, assets)
 
