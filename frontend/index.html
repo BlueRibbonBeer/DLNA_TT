@@ -150,34 +150,34 @@
 				<audio id="local-audio" class="hidden"></audio>
 
 				<div class="custom-player">
-					<div class="cp-main">
-						<!-- 封面与歌名集成在播放器内部 -->
-						<div class="cp-media-row">
-							<div class="cover-box cover-box-sm">
-								<svg id="media-cover-fallback" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
-									      d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"/>
-								</svg>
-								<img id="media-cover" src="" alt="封面" class="cover-img hidden">
-							</div>
-							<div class="cp-meta">
-								<div id="media-title" class="cp-title">暂无媒体</div>
-								<div id="media-artist" class="cp-artist hidden"></div>
-							</div>
+					<!-- 封面与歌名集成在播放器内部 -->
+					<div class="cp-media-row">
+						<div class="cover-box cover-box-sm">
+							<svg id="media-cover-fallback" width="20" height="20" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8"
+								      d="M9 19V6l12-3v13M9 19c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2zm12-3c0 1.105-1.343 2-3 2s-3-.895-3-2 1.343-2 3-2 3 .895 3 2z"/>
+							</svg>
+							<img id="media-cover" src="" alt="封面" class="cover-img hidden">
 						</div>
-
-						<video id="local-video" controls class="player-video hidden"></video>
-
-						<!-- 音频进度条 -->
-						<div id="custom-audio-progress" class="cp-progress-wrap hidden">
-							<input id="cp-seek" type="range" min="0" max="100" value="0" step="0.1" class="cp-range">
-							<div class="cp-times">
-								<span id="cp-time-cur">00:00</span>
-								<span id="cp-time-dur">00:00</span>
-							</div>
+						<div class="cp-meta">
+							<div id="media-title" class="cp-title">暂无媒体</div>
+							<div id="media-artist" class="cp-artist hidden"></div>
 						</div>
+					</div>
 
-						<!-- 上一曲 / 播放暂停 / 下一曲 -->
+					<video id="local-video" controls class="player-video hidden"></video>
+
+					<!-- 音频进度条 -->
+					<div id="custom-audio-progress" class="cp-progress-wrap hidden">
+						<input id="cp-seek" type="range" min="0" max="100" value="0" step="0.1" class="cp-range">
+						<div class="cp-times">
+							<span id="cp-time-cur">00:00</span>
+							<span id="cp-time-dur">00:00</span>
+						</div>
+					</div>
+
+					<!-- 集成上一曲 / 播放暂停 / 下一曲 + 音量条 -->
+					<div class="cp-controls-row">
 						<div class="cp-transport">
 							<button id="btn-prev-track" type="button" class="cp-step-btn"
 							        title="上一曲（本地队列）">
@@ -200,22 +200,21 @@
 								</svg>
 							</button>
 						</div>
-					</div>
 
-					<!-- 右侧竖向音量条 -->
-					<div class="cp-vol-vertical">
-						<span id="cp-vol-pct" class="cp-vol-pct">100</span>
-						<input id="cp-vol" type="range" min="0" max="100" value="100" class="cp-vol-range-v" title="音量调节">
-						<button id="cp-mute-btn" type="button" class="cp-icon-btn" title="静音 / 取消静音">
-							<svg id="cp-icon-vol" width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-								      d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07"/>
-							</svg>
-							<svg id="cp-icon-muted" width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" class="hidden">
-								<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-								      d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"/>
-							</svg>
-						</button>
+						<div class="cp-vol-wrap">
+							<button id="cp-mute-btn" type="button" class="cp-icon-btn" title="静音 / 取消静音">
+								<svg id="cp-icon-vol" width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+									      d="M11 5L6 9H2v6h4l5 4V5zM15.54 8.46a5 5 0 010 7.07"/>
+								</svg>
+								<svg id="cp-icon-muted" width="15" height="15" fill="none" stroke="currentColor" viewBox="0 0 24 24" class="hidden">
+									<path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+									      d="M11 5L6 9H2v6h4l5 4V5zM23 9l-6 6M17 9l6 6"/>
+								</svg>
+							</button>
+							<input id="cp-vol" type="range" min="0" max="100" value="100" class="cp-range cp-vol-range">
+							<span id="cp-vol-pct" class="cp-vol-pct">100%</span>
+						</div>
 					</div>
 				</div>
 
@@ -770,9 +769,9 @@
 
         const volPct = Math.round((audioEl.muted ? 0 : audioEl.volume) * 100);
         volEl.value = volPct;
-        volEl.style.background = `linear-gradient(to top, #0d9488 ${volPct}%, #e2e8f0 ${volPct}%)`;
+        volEl.style.background = `linear-gradient(to right, #0d9488 ${volPct}%, #e2e8f0 ${volPct}%)`;
         const volPctEl = document.getElementById('cp-vol-pct');
-        if (volPctEl) volPctEl.textContent = `${volPct}`;
+        if (volPctEl) volPctEl.textContent = `${volPct}%`;
         if (audioEl.muted || volPct === 0) {
             iconVol.classList.add('hidden');
             iconMuted.classList.remove('hidden');
