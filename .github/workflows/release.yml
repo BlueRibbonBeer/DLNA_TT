@@ -19,10 +19,6 @@ jobs:
             platform: windows/amd64
             artifact: build/bin/DLNA_TT.exe
             asset_name: DLNA_TT-windows-amd64.exe
-          - os: macos-latest
-            platform: darwin/universal
-            artifact: build/bin/DLNA_TT-macos-universal.zip
-            asset_name: DLNA_TT-macos-universal.zip
           - os: ubuntu-22.04
             platform: linux/amd64
             artifact: build/bin/DLNA_TT
@@ -57,12 +53,6 @@ jobs:
       - name: Build Wails app
         shell: bash
         run: wails build -platform ${{ matrix.platform }}
-
-      - name: Package macOS app
-        if: runner.os == 'macOS'
-        run: |
-          cd build/bin
-          zip -r DLNA_TT-macos-universal.zip DLNA_TT.app
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
