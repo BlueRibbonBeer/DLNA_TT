@@ -103,6 +103,20 @@
 						<span style="font-size:13px;font-weight:600;color:#0f172a;">开机自启动（Windows 登录时自动运行）</span>
 					</label>
 				</div>
+
+				<div id="setting-audio-group" class="hidden">
+					<label class="form-label">NAS 音频输出设备（3.5mm 有线 / 蓝牙）</label>
+					<div class="btn-row">
+						<select id="setting-audio-select" class="form-input form-mono">
+							<option value="">自动选择</option>
+						</select>
+						<button id="btn-refresh-audio" type="button" class="btn btn-secondary">刷新</button>
+						<button id="btn-connect-bt" type="button" class="btn btn-soft hidden">连接</button>
+						<button id="btn-scan-bt" type="button" class="btn btn-soft">扫描新蓝牙</button>
+					</div>
+					<p class="form-hint">可随时在 3.5mm 模拟音频口与已配对的蓝牙音箱/耳机之间切换；更换新蓝牙设备请先让其进入配对模式再点“扫描新蓝牙”。</p>
+					<div id="bt-scan-results" class="hidden" style="margin-top:8px;max-height:160px;overflow-y:auto;border:1px solid #e2e8f0;border-radius:8px;padding:6px;background:#f8fafc;"></div>
+				</div>
 			</div>
 			<div class="modal-footer">
 				<button id="btn-cancel-settings" type="button" class="btn btn-secondary">取消</button>
@@ -313,6 +327,12 @@
             ? window.go.main.App.SaveSettings(selectedIp, downloadDir, deviceName, autoStart)
             : postJSON('/api/save-settings', { selectedIp, downloadDir, deviceName, autoStart }),
         OpenDownloadDir: () => isWails ? window.go.main.App.OpenDownloadDir() : postJSON('/api/open-download-dir'),
+        ListAudioDevices: () => isWails ? Promise.resolve([]) : fetch('/api/audio-devices').then(r => r.json()),
+        SetAudioDevice: (device) => isWails ? Promise.resolve({ ok: true }) : postJSON('/api/audio-device', { device }),
+        ConnectBluetooth: (mac) => isWails ? Promise.resolve({ ok: false }) : postJSON('/api/bluetooth/connect', { mac }),
+        ScanBluetooth: () => isWails ? Promise.resolve({ ok: false, devices: [] }) : fetch('/api/bluetooth/scan').then(r => r.json()),
+        PairBluetooth: (mac) => isWails ? Promise.resolve({ ok: false }) : postJSON('/api/bluetooth/pair', { mac }),
+        RemoteControl: (action, url, value) => isWails ? Promise.resolve({ ok: true }) : postJSON('/api/player/control', { action, url: url || '', value: value || 0 }),
         HideToTray: () => isWails && window.go.main.App.HideToTray()
     };
 
@@ -373,6 +393,12 @@
     let currentPort = 38200;
     let currentVolume = 100;
     let currentMuted = false;
+    let isHeadless = false;
+    let remoteCurTime = 0;
+    let remoteDuration = 0;
+    let remoteState = 'STOPPED';
+    let currentAudioDevice = '';
+    let cachedAudioDevices = [];
     let currentSettings = {
         selectedIp: '',
         downloadDir: '',
@@ -395,6 +421,29 @@
         }).join('');
     }
 
+    function renderAudioDevices(devices, activeId) {
+        cachedAudioDevices = Array.isArray(devices) ? devices : [];
+        if (typeof activeId === 'string') currentAudioDevice = activeId;
+        const sel = document.getElementById('setting-audio-select');
+        const btnBt = document.getElementById('btn-connect-bt');
+        if (!sel) return;
+        if (cachedAudioDevices.length === 0) {
+            sel.innerHTML = '<option value="">默认输出 (auto)</option>';
+            btnBt.classList.add('hidden');
+            return;
+        }
+        sel.innerHTML = cachedAudioDevices.map(d => {
+            const selected = d.id === currentAudioDevice ? 'selected' : '';
+            return `<option value="${d.id}" data-mac="${d.mac || ''}" data-kind="${d.kind}" ${selected}>${d.name}</option>`;
+        }).join('');
+        const cur = cachedAudioDevices.find(d => d.id === sel.value);
+        if (cur && cur.kind === 'bluetooth' && cur.mac) {
+            btnBt.classList.remove('hidden');
+        } else {
+            btnBt.classList.add('hidden');
+        }
+    }
+
     function openSettingsModal() {
         if (currentSettings.selectedIp) {
             interfaceSelect.value = currentSettings.selectedIp;
@@ -404,6 +453,9 @@
         autoStartChk.checked = !!currentSettings.autoStart;
         settingsModal.classList.remove('hidden');
         if (AppAPI()) AppAPI().RefreshInterfaces();
+        if (isHeadless && AppAPI()) {
+            AppAPI().ListAudioDevices().then(devs => renderAudioDevices(devs, currentAudioDevice));
+        }
     }
 
     function closeSettingsModal() {
@@ -482,6 +534,98 @@
         deviceNameInput.value = currentSettings.defaultDeviceName || 'DLNA TT';
     });
 
+    const audioSelect = document.getElementById('setting-audio-select');
+    const btnRefreshAudio = document.getElementById('btn-refresh-audio');
+    const btnConnectBt = document.getElementById('btn-connect-bt');
+    const btnScanBt = document.getElementById('btn-scan-bt');
+    const btScanResults = document.getElementById('bt-scan-results');
+
+    window.pairAndUseBluetooth = async function (mac, name) {
+        if (!AppAPI()) return;
+        showToast('正在配对并连接蓝牙...', name || mac);
+        const res = await AppAPI().PairBluetooth(mac);
+        if (res && res.ok) {
+            currentAudioDevice = res.device || '';
+            renderAudioDevices(res.devices || [], currentAudioDevice);
+            btScanResults.classList.add('hidden');
+            showToast('蓝牙配对并切换成功', name || mac);
+        } else {
+            showToast('蓝牙配对失败', (res && res.error) || '请确认设备处于配对模式');
+        }
+    };
+
+    function escapeHtml(str) {
+        return String(str || '').replace(/[&<>"']/g, s => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[s]));
+    }
+
+    if (btnScanBt) {
+        btnScanBt.addEventListener('click', async () => {
+            btnScanBt.disabled = true;
+            btnScanBt.textContent = '扫描中(6s)...';
+            btScanResults.classList.remove('hidden');
+            btScanResults.innerHTML = '<div style="font-size:12px;color:#64748b;padding:4px;">正在扫描附近蓝牙设备，请确保新音箱/耳机已进入配对模式...</div>';
+            try {
+                const res = await AppAPI().ScanBluetooth();
+                const list = (res && res.devices) || [];
+                if (list.length === 0) {
+                    btScanResults.innerHTML = '<div style="font-size:12px;color:#64748b;padding:4px;">未扫描到带名称的蓝牙设备，请确认设备已进入配对模式后重试。</div>';
+                    return;
+                }
+                btScanResults.innerHTML = list.map(d => {
+                    const tag = d.connected ? '已连接' : (d.paired ? '已配对' : '未配对');
+                    return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border-bottom:1px solid #e2e8f0;font-size:12px;">
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>${escapeHtml(d.name)}</strong> <span style="color:#64748b;">(${d.mac} · ${tag})</span></span>
+                        <button type="button" class="btn btn-primary" style="padding:3px 8px;font-size:11px;flex-shrink:0;" onclick="window.pairAndUseBluetooth('${d.mac}', '${escapeHtml(d.name).replace(/'/g, '')}')">配对并切换</button>
+                    </div>`;
+                }).join('');
+            } catch (e) {
+                btScanResults.innerHTML = '<div style="font-size:12px;color:#dc2626;padding:4px;">扫描失败</div>';
+            } finally {
+                btnScanBt.disabled = false;
+                btnScanBt.textContent = '扫描新蓝牙';
+            }
+        });
+    }
+
+    if (audioSelect) {
+        audioSelect.addEventListener('change', () => {
+            const cur = cachedAudioDevices.find(d => d.id === audioSelect.value);
+            if (cur && cur.kind === 'bluetooth' && cur.mac) {
+                btnConnectBt.classList.remove('hidden');
+            } else {
+                btnConnectBt.classList.add('hidden');
+            }
+        });
+    }
+    if (btnRefreshAudio) {
+        btnRefreshAudio.addEventListener('click', async () => {
+            const devs = await AppAPI().ListAudioDevices();
+            renderAudioDevices(devs, currentAudioDevice);
+        });
+    }
+    if (btnConnectBt) {
+        btnConnectBt.addEventListener('click', async () => {
+            const cur = cachedAudioDevices.find(d => d.id === audioSelect.value);
+            if (!cur || !cur.mac) return;
+            btnConnectBt.disabled = true;
+            btnConnectBt.textContent = '连接中...';
+            try {
+                const res = await AppAPI().ConnectBluetooth(cur.mac);
+                if (res && res.ok) {
+                    renderAudioDevices(res.devices || [], audioSelect.value);
+                    showToast('蓝牙已连接', cur.name);
+                } else {
+                    showToast('蓝牙连接失败', (res && res.error) || '请确认设备已开机');
+                }
+            } finally {
+                btnConnectBt.disabled = false;
+                btnConnectBt.textContent = '连接蓝牙';
+            }
+        });
+    }
+
     btnSaveSettings.addEventListener('click', async () => {
         if (!AppAPI()) return;
         const res = await AppAPI().SaveSettings(
@@ -491,6 +635,10 @@
             autoStartChk.checked
         );
         if (res && res.ok) {
+            if (isHeadless && audioSelect && audioSelect.value !== currentAudioDevice) {
+                await AppAPI().SetAudioDevice(audioSelect.value);
+                currentAudioDevice = audioSelect.value;
+            }
             currentSettings.autoStart = autoStartChk.checked;
             closeSettingsModal();
             if (res.ssdpOk === false && res.error) {
@@ -769,7 +917,8 @@
         const iconVol = document.getElementById('cp-icon-vol');
         const iconMuted = document.getElementById('cp-icon-muted');
 
-        if (audioEl.paused) {
+        const isPaused = isHeadless ? (remoteState !== 'PLAYING') : audioEl.paused;
+        if (isPaused) {
             playIcon.classList.remove('hidden');
             pauseIcon.classList.add('hidden');
         } else {
@@ -777,8 +926,8 @@
             pauseIcon.classList.remove('hidden');
         }
 
-        const dur = audioEl.duration && isFinite(audioEl.duration) ? audioEl.duration : 0;
-        const cur = audioEl.currentTime || 0;
+        const dur = isHeadless ? (remoteDuration || 0) : (audioEl.duration && isFinite(audioEl.duration) ? audioEl.duration : 0);
+        const cur = isHeadless ? (remoteCurTime || 0) : (audioEl.currentTime || 0);
         const pct = dur > 0 ? (cur / dur) * 100 : 0;
         if (!seekEl.dataset.dragging) {
             seekEl.value = pct;
@@ -787,12 +936,12 @@
         curEl.textContent = formatPlayerClock(cur);
         durEl.textContent = formatPlayerClock(dur);
 
-        const volPct = Math.round((audioEl.muted ? 0 : audioEl.volume) * 100);
+        const volPct = isHeadless ? (currentMuted ? 0 : currentVolume) : Math.round((audioEl.muted ? 0 : audioEl.volume) * 100);
         volEl.value = volPct;
         volEl.style.background = `linear-gradient(to right, #0d9488 ${volPct}%, #e2e8f0 ${volPct}%)`;
         const volPctEl = document.getElementById('cp-vol-pct');
         if (volPctEl) volPctEl.textContent = `${volPct}%`;
-        if (audioEl.muted || volPct === 0) {
+        if ((isHeadless ? currentMuted : audioEl.muted) || volPct === 0) {
             iconVol.classList.add('hidden');
             iconMuted.classList.remove('hidden');
         } else {
@@ -842,6 +991,18 @@
 
         activeMediaType = isVideo ? 'video' : 'audio';
         const playableUrl = resolvePlayableUrl(mediaUrl, activeMediaType);
+
+        if (isHeadless) {
+            videoEl.classList.add('hidden');
+            audioProgress.classList.remove('hidden');
+            remoteState = 'PLAYING';
+            updateCustomAudioUI();
+            if (!fromRemote && AppAPI()) {
+                AppAPI().ReportPlayerMediaChange(mediaUrl, title, creator, albumArt);
+                AppAPI().RemoteControl('play-url', playableUrl, 0);
+            }
+            return;
+        }
 
         if (isVideo) {
             audioProgress.classList.add('hidden');
@@ -940,6 +1101,10 @@
     const cpVol = document.getElementById('cp-vol');
 
     document.getElementById('cp-play-btn').addEventListener('click', () => {
+        if (isHeadless) {
+            AppAPI().RemoteControl(remoteState === 'PLAYING' ? 'pause' : 'play', '', 0);
+            return;
+        }
         const active = getActivePlayer();
         if (!active) return;
         if (active.paused) active.play().catch(() => {});
@@ -950,19 +1115,33 @@
         cpSeek.dataset.dragging = '1';
         const pct = parseFloat(cpSeek.value) || 0;
         cpSeek.style.background = `linear-gradient(to right, #0d9488 ${pct}%, #e2e8f0 ${pct}%)`;
-        if (audioEl.duration && isFinite(audioEl.duration)) {
-            document.getElementById('cp-time-cur').textContent = formatPlayerClock((pct / 100) * audioEl.duration);
+        const dur = isHeadless ? remoteDuration : audioEl.duration;
+        if (dur && isFinite(dur)) {
+            document.getElementById('cp-time-cur').textContent = formatPlayerClock((pct / 100) * dur);
         }
     });
 
     cpSeek.addEventListener('change', () => {
         delete cpSeek.dataset.dragging;
-        if (audioEl.duration && isFinite(audioEl.duration)) {
-            audioEl.currentTime = (parseFloat(cpSeek.value) / 100) * audioEl.duration;
+        const dur = isHeadless ? remoteDuration : audioEl.duration;
+        if (dur && isFinite(dur)) {
+            const target = (parseFloat(cpSeek.value) / 100) * dur;
+            if (isHeadless) {
+                remoteCurTime = target;
+                AppAPI().RemoteControl('seek', '', target);
+            } else {
+                audioEl.currentTime = target;
+            }
         }
     });
 
     document.getElementById('cp-mute-btn').addEventListener('click', () => {
+        if (isHeadless) {
+            currentMuted = !currentMuted;
+            AppAPI().RemoteControl('mute', '', currentMuted ? 1 : 0);
+            updateCustomAudioUI();
+            return;
+        }
         const nextMuted = !audioEl.muted;
         audioEl.muted = nextMuted;
         videoEl.muted = nextMuted;
@@ -971,6 +1150,13 @@
 
     cpVol.addEventListener('input', () => {
         const v = Math.max(0, Math.min(100, parseInt(cpVol.value, 10) || 0));
+        if (isHeadless) {
+            currentVolume = v;
+            currentMuted = v === 0;
+            AppAPI().RemoteControl('volume', '', v);
+            updateCustomAudioUI();
+            return;
+        }
         audioEl.muted = v === 0;
         videoEl.muted = v === 0;
         audioEl.volume = v / 100;
@@ -1128,13 +1314,27 @@
                 autoStartChk.checked = currentSettings.autoStart;
             }
         });
+        register('player-progress', (p) => {
+            if (!isHeadless || !p) return;
+            remoteCurTime = Number(p.currentTime) || 0;
+            remoteDuration = Number(p.duration) || 0;
+            updateCustomAudioUI();
+        });
+        register('audio-device', (dev) => {
+            currentAudioDevice = dev || '';
+        });
         register('play-now', (data) => {
             if (!data || !data.url) return;
-            if (data.auto || chkSync.checked) {
+            if (isHeadless || data.auto || chkSync.checked) {
                 playMedia(data.url, data.title || 'DLNA 媒体', true, data.creator || '', data.albumArt || '', data.mediaType || '');
             }
         });
         register('dlna-play', () => {
+            if (isHeadless) {
+                remoteState = 'PLAYING';
+                updateCustomAudioUI();
+                return;
+            }
             if (!chkSync.checked) return;
             const player = getActivePlayer();
             if (!player) {
@@ -1151,6 +1351,11 @@
             });
         });
         register('dlna-pause', () => {
+            if (isHeadless) {
+                remoteState = 'PAUSED_PLAYBACK';
+                updateCustomAudioUI();
+                return;
+            }
             if (!chkSync.checked) return;
             const player = getActivePlayer();
             if (player) {
@@ -1159,6 +1364,12 @@
             }
         });
         register('dlna-stop', () => {
+            if (isHeadless) {
+                remoteState = 'STOPPED';
+                remoteCurTime = 0;
+                updateCustomAudioUI();
+                return;
+            }
             if (!chkSync.checked) return;
             const player = getActivePlayer();
             if (player) {
@@ -1171,6 +1382,11 @@
             }
         });
         register('dlna-seek', (seconds) => {
+            if (isHeadless) {
+                remoteCurTime = Number(seconds) || 0;
+                updateCustomAudioUI();
+                return;
+            }
             if (!chkSync.checked) return;
             const player = getActivePlayer();
             if (player) {
@@ -1225,10 +1441,20 @@
         bindBackendEvents();
         const state = await AppAPI().GetInitialState();
         if (state) {
+            isHeadless = !!state.headless;
             currentVolume = typeof state.volume === 'number' ? state.volume : 100;
             currentMuted = !!state.muted;
+            if (isHeadless) {
+                const audioGroup = document.getElementById('setting-audio-group');
+                if (audioGroup) audioGroup.classList.remove('hidden');
+                const audioProgress = document.getElementById('custom-audio-progress');
+                if (audioProgress) audioProgress.classList.remove('hidden');
+                remoteState = (state.mediaState && state.mediaState.state) || 'STOPPED';
+                renderAudioDevices(state.audioDevices, state.audioDevice || '');
+            }
             renderTasks(state.tasks);
             renderMediaState(state.mediaState);
+            if (isHeadless) updateCustomAudioUI();
             renderInterfaces(state.interfaces, state.currentIp, state.port);
             updateSSDPWarning(state.ssdpError || '');
             currentSettings = {

@@ -220,4 +220,66 @@ func (a *App) registerWebRoutes(srv *dlna.Server, assets embed.FS) {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
+
+	srv.RegisterRoute("/api/audio-devices", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, a.ListAudioDevices())
+	}))
+
+	srv.RegisterRoute("/api/audio-device", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ Device string `json:"device"` }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if err := a.SetAudioDevice(body.Device); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "device": body.Device})
+	}))
+
+	srv.RegisterRoute("/api/bluetooth/connect", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ MAC string `json:"mac"` }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if err := a.ConnectBluetooth(body.MAC); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "devices": a.ListAudioDevices()})
+	}))
+
+	srv.RegisterRoute("/api/bluetooth/scan", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		devs, err := a.ScanBluetooth()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "devices": devs})
+	}))
+
+	srv.RegisterRoute("/api/bluetooth/pair", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct{ MAC string `json:"mac"` }
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		devID, err := a.PairAndSwitchBluetooth(body.MAC)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":      true,
+			"device":  devID,
+			"devices": a.ListAudioDevices(),
+		})
+	}))
+
+	srv.RegisterRoute("/api/player/control", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Action string  `json:"action"`
+			URL    string  `json:"url"`
+			Value  float64 `json:"value"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if err := a.RemoteControl(body.Action, body.URL, body.Value); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
 }

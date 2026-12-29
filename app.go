@@ -1,3 +1,5 @@
+//go:build !headless
+
 package main
 
 import (
@@ -18,6 +20,7 @@ import (
 	"dlna_tt/internal/applog"
 	"dlna_tt/internal/dlna"
 	"dlna_tt/internal/downloader"
+	"dlna_tt/internal/player"
 
 	"github.com/energye/systray"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -43,8 +46,11 @@ type InitialState struct {
 	Volume             int                       `json:"volume"`
 	Muted              bool                      `json:"muted"`
 	SSDPError          string                    `json:"ssdpError,omitempty"`
-	AutoStart          bool                      `json:"autoStart"`
-	HasSubscribers     bool                      `json:"hasSubscribers"`
+	AutoStart          bool                 `json:"autoStart"`
+	HasSubscribers     bool                 `json:"hasSubscribers"`
+	Headless           bool                 `json:"headless"`
+	AudioDevice        string               `json:"audioDevice,omitempty"`
+	AudioDevices       []player.AudioDevice `json:"audioDevices,omitempty"`
 }
 
 type SaveSettingsResult struct {
@@ -491,6 +497,30 @@ func (a *App) SaveSettings(selectedIP, downloadDir, deviceName string, autoStart
 		SSDPOK:      ssdpOK,
 		Error:       ssdpErr,
 	}
+}
+
+func (a *App) ListAudioDevices() []player.AudioDevice {
+	return nil
+}
+
+func (a *App) SetAudioDevice(device string) error {
+	return nil
+}
+
+func (a *App) ConnectBluetooth(mac string) error {
+	return nil
+}
+
+func (a *App) ScanBluetooth() ([]player.ScannedBluetoothDevice, error) {
+	return nil, nil
+}
+
+func (a *App) PairAndSwitchBluetooth(mac string) (string, error) {
+	return "", nil
+}
+
+func (a *App) RemoteControl(action, url string, value float64) error {
+	return nil
 }
 
 func newUUIDv4() string {

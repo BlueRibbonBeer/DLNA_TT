@@ -6,4 +6,5 @@ downloads/
 downloads1/
 settings.json
 .idea/
+.openidea/
 *.log
