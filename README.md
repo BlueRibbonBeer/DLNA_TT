@@ -74,3 +74,20 @@ wails build
    - 若因 Windows 自带 `SSDP Discovery` 服务占用 `1900` 端口导致广播失败，可在管理员命令行执行 `net stop SSDPSRV` 释放端口。
 2. **需要回到 Node.js / TypeScript 版本？**
    - 请切换回 `master` 分支。
+
+## 飞牛 NAS（fnOS / Linux 无头版）部署
+
+本项目同时支持以**无头服务（`headless` 构建标签）**运行在飞牛 NAS 等无桌面 Debian/Linux 主机上，直接通过 NAS 本机 **3.5mm 有线声卡** 或 **USB 蓝牙音箱/耳机** 播放投屏音乐，并通过网页端远程遥控与切换输出设备。
+
+- **交叉编译（Linux amd64）**：
+  ```powershell
+  $env:GOOS="linux"; $env:GOARCH="amd64"
+  go build -buildvcs=false -tags headless -o build/bin/dlna_tt_linux_amd64 .
+  ```
+- **宿主机音频与蓝牙依赖**：`mpv`、`alsa-utils`、`bluez`、`bluez-alsa-utils`（需将运行用户加入 `audio` 与 `bluetooth` 组）。
+- **核心要点**：
+  - 使用 `systemd` 托管自启时，建议配置 `User=admin` / `Group=Users`（与飞牛共享目录权限一致），避免新下载歌曲归属 `root` 导致 Windows Samba 挂载不可见。
+  - 若需与「道理鱼音乐」等 Docker 音乐服务共享歌曲，需在对应容器的 `docker-compose.yaml` 中挂载下载目录（如 `/vol1/1000/DLAN_TT_MUSIC:/data/media/DLNA_TT`）。
+  - 内置 10 秒蓝牙守护重连；如需稳定蓝牙体验，建议使用 **RTL8761B** 芯片的免驱 USB 蓝牙适配器。
+
+详细步骤与排障说明请查看：[飞牛 NAS 部署指南](docs/fnOS_NAS_DEPLOY.md)。
