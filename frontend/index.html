@@ -841,12 +841,19 @@
             videoEl.volume = Math.max(0, Math.min(1, currentVolume / 100));
             videoEl.muted = !!currentMuted;
             videoEl.classList.remove('hidden');
-            videoEl.play().catch(e => {
+            videoEl.play().then(() => {
+                if (fromRemote && document.fullscreenElement !== videoEl && videoEl.requestFullscreen) {
+                    videoEl.requestFullscreen().catch(() => {});
+                }
+            }).catch(e => {
                 if (e && e.name === 'NotAllowedError') {
                     showToast('浏览器拦截了自动播放', '请点击页面任意位置或手动点击播放按钮以启用同步播放');
                 }
             });
         } else {
+            if (document.fullscreenElement === videoEl && document.exitFullscreen) {
+                document.exitFullscreen().catch(() => {});
+            }
             videoEl.classList.add('hidden');
             videoEl.pause();
             videoEl.removeAttribute('src');
@@ -1138,6 +1145,9 @@
                 setDLNASyncLock(400);
                 player.pause();
                 player.currentTime = 0;
+                if (document.fullscreenElement === videoEl && document.exitFullscreen) {
+                    document.exitFullscreen().catch(() => {});
+                }
             }
         });
         register('dlna-seek', (seconds) => {
