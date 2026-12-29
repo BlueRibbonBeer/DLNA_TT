@@ -79,6 +79,7 @@ type Server struct {
 	httpServer    *http.Server
 	emitter       EventEmitter
 	httpClient    *http.Client
+	extraRoutes   map[string]http.Handler
 }
 
 // GetDefaultDeviceName returns "DLNA TT (<hostname>)" when hostname is available.
@@ -115,8 +116,16 @@ func NewServer(bindIP, deviceName, deviceUUID string, dl *downloader.Downloader,
 		ssdp:          NewSSDPServer(DefaultPort, strings.TrimSpace(deviceUUID)),
 		emitter:       emitter,
 		httpClient:    &http.Client{Timeout: 5 * time.Second},
+		extraRoutes:   make(map[string]http.Handler),
 	}
 	return s
+}
+
+// RegisterRoute registers an additional HTTP handler (e.g. Web UI & API) on the DLNA HTTP server.
+func (s *Server) RegisterRoute(pattern string, handler http.Handler) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.extraRoutes[pattern] = handler
 }
 
 // Start starts the HTTP server and SSDP discovery.
@@ -134,6 +143,12 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/upnp/control/RenderingControl", s.handleRenderingControl)
 	mux.HandleFunc("/media/", s.handleMedia)
 	mux.HandleFunc("/media-cover", s.handleMediaCover)
+	s.mu.RLock()
+	extra := s.extraRoutes
+	s.mu.RUnlock()
+	for pattern, handler := range extra {
+		mux.Handle(pattern, handler)
+	}
 
 	s.httpServer = &http.Server{
 		Addr:    fmt.Sprintf("0.0.0.0:%d", s.port),

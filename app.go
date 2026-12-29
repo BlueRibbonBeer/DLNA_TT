@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/rand"
+	"embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -68,6 +69,8 @@ type App struct {
 	settingsPath       string
 	defaultDownloadDir string
 	trayIcon           []byte
+	webAssets          embed.FS
+	sse                *sseHub
 	forceQuit          atomic.Bool
 	ssdpError          string
 	logBuf             *applog.RingBuffer
@@ -76,7 +79,7 @@ type App struct {
 }
 
 // NewApp creates a new App instance.
-func NewApp(trayIcon []byte) *App {
+func NewApp(trayIcon []byte, webAssets embed.FS) *App {
 	baseDir := resolveBaseDir()
 	logBuf := applog.NewRingBuffer(300)
 	log.SetOutput(io.MultiWriter(os.Stderr, logBuf))
@@ -85,6 +88,8 @@ func NewApp(trayIcon []byte) *App {
 		settingsPath:       filepath.Join(baseDir, "settings.json"),
 		defaultDownloadDir: dlna.ResolveDefaultDownloadDir(baseDir),
 		trayIcon:           trayIcon,
+		webAssets:          webAssets,
+		sse:                newSSEHub(),
 		logBuf:             logBuf,
 	}
 }
@@ -115,6 +120,13 @@ func resolveBaseDir() string {
 func (a *App) Emit(eventName string, data ...interface{}) {
 	if a.ctx != nil {
 		runtime.EventsEmit(a.ctx, eventName, data...)
+	}
+	if a.sse != nil {
+		var payload interface{}
+		if len(data) > 0 {
+			payload = data[0]
+		}
+		a.sse.broadcast(eventName, payload)
 	}
 }
 
@@ -150,6 +162,7 @@ func (a *App) startup(ctx context.Context) {
 	})
 
 	a.server = dlna.NewServer(bindIP, deviceName, deviceUUID, a.dl, a)
+	a.registerWebRoutes(a.server, a.webAssets)
 	if err := a.server.Start(); err != nil {
 		a.ssdpError = err.Error()
 		log.Printf("[App] SSDP startup warning: %v", err)

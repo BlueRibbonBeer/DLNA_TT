@@ -207,7 +207,62 @@
 </main>
 
 <script>
-    const AppAPI = () => window.go && window.go.main && window.go.main.App;
+    const isWails = !!(window.go && window.go.main && window.go.main.App);
+
+    async function postJSON(url, body = {}) {
+        const res = await fetch(url, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        return res.json();
+    }
+
+    const Bridge = {
+        GetInitialState: () => isWails ? window.go.main.App.GetInitialState() : fetch('/api/state').then(r => r.json()),
+        ClearQueue: () => isWails ? window.go.main.App.ClearQueue() : postJSON('/api/clear-queue'),
+        PauseTask: (id) => isWails ? window.go.main.App.PauseTask(id) : postJSON('/api/task/pause', { id }),
+        ResumeTask: (id) => isWails ? window.go.main.App.ResumeTask(id) : postJSON('/api/task/resume', { id }),
+        RemoveTask: (id) => isWails ? window.go.main.App.RemoveTask(id) : postJSON('/api/task/remove', { id }),
+        ReportPlayProgress: (currentTime, duration) => isWails
+            ? window.go.main.App.ReportPlayProgress(currentTime, duration)
+            : postJSON('/api/player/progress', { currentTime, duration }),
+        ReportPlayerStateChange: (state) => isWails
+            ? window.go.main.App.ReportPlayerStateChange(state)
+            : postJSON('/api/player/state', { state }),
+        ReportPlayerMediaChange: (uri, title, creator, albumArt) => isWails
+            ? window.go.main.App.ReportPlayerMediaChange(uri, title, creator, albumArt)
+            : postJSON('/api/player/media', { uri, title, creator, albumArt }),
+        ReportPlayerEnded: () => isWails ? window.go.main.App.ReportPlayerEnded() : postJSON('/api/player/ended'),
+        ReportPlayerVolumeChange: (volume, muted) => isWails
+            ? window.go.main.App.ReportPlayerVolumeChange(volume, muted)
+            : postJSON('/api/player/volume', { volume, muted }),
+        NextTrack: async () => isWails
+            ? window.go.main.App.NextTrack()
+            : (await postJSON('/api/player/next')).result,
+        HasSubscribers: async () => isWails
+            ? window.go.main.App.HasSubscribers()
+            : (await fetch('/api/has-subscribers').then(r => r.json())).hasSubscribers,
+        ScanLocalFiles: () => isWails ? window.go.main.App.ScanLocalFiles() : postJSON('/api/scan-local'),
+        GetLogs: () => isWails ? window.go.main.App.GetLogs() : fetch('/api/logs').then(r => r.json()),
+        ClearLogs: () => isWails ? window.go.main.App.ClearLogs() : postJSON('/api/logs/clear'),
+        RefreshInterfaces: () => isWails ? window.go.main.App.RefreshInterfaces() : postJSON('/api/refresh-interfaces'),
+        BrowseDownloadDir: () => isWails
+            ? window.go.main.App.BrowseDownloadDir()
+            : Promise.resolve({ ok: false, error: '网页端不支持系统目录弹窗，请直接手动输入路径' }),
+        SaveSettings: (selectedIp, downloadDir, deviceName, autoStart) => isWails
+            ? window.go.main.App.SaveSettings(selectedIp, downloadDir, deviceName, autoStart)
+            : postJSON('/api/save-settings', { selectedIp, downloadDir, deviceName, autoStart }),
+        OpenDownloadDir: () => isWails ? window.go.main.App.OpenDownloadDir() : postJSON('/api/open-download-dir'),
+        HideToTray: () => isWails && window.go.main.App.HideToTray()
+    };
+
+    const AppAPI = () => Bridge;
+
+    if (!isWails) {
+        document.getElementById('btn-hide-tray').classList.add('hidden');
+        document.getElementById('btn-browse-dir').classList.add('hidden');
+    }
 
     function showToast(title, message) {
         const container = document.getElementById('toast-container');
@@ -677,9 +732,10 @@
     window.playLocalTask = function (taskId) {
         const task = latestTasks.find(t => t.id === taskId);
         if (!task) return;
-        const mediaUrl = `http://127.0.0.1:${currentPort}/media/${encodeURIComponent(task.filename)}`;
+        const base = isWails ? `http://127.0.0.1:${currentPort}` : window.location.origin;
+        const mediaUrl = `${base}/media/${encodeURIComponent(task.filename)}`;
         const coverUrl = task.filename.toLowerCase().endsWith('.mp3')
-            ? `http://127.0.0.1:${currentPort}/media-cover?file=${encodeURIComponent(task.filename)}`
+            ? `${base}/media-cover?file=${encodeURIComponent(task.filename)}`
             : '';
         playMedia(mediaUrl, task.filename, false, task.creator || '', coverUrl);
     };
@@ -807,19 +863,24 @@
         localStorage.setItem('sync_cast_play', this.checked);
     });
 
-    function bindWailsEvents() {
-        const rt = window.runtime;
-        if (!rt) return;
+    function bindBackendEvents() {
+        const handlers = {};
+        const register = (evt, fn) => {
+            handlers[evt] = fn;
+            if (isWails && window.runtime) {
+                window.runtime.EventsOn(evt, fn);
+            }
+        };
 
-        rt.EventsOn('tasks', (tasks) => renderTasks(tasks));
-        rt.EventsOn('media-state', (data) => renderMediaState(data));
-        rt.EventsOn('push-received', (data) => {
+        register('tasks', (tasks) => renderTasks(tasks));
+        register('media-state', (data) => renderMediaState(data));
+        register('push-received', (data) => {
             if (data) showToast('收到 DLNA 投屏推送', data.title || '');
         });
-        rt.EventsOn('network-interfaces', (data) => {
+        register('network-interfaces', (data) => {
             if (data) renderInterfaces(data.interfaces, data.currentIp, data.port);
         });
-        rt.EventsOn('settings', (data) => {
+        register('settings', (data) => {
             if (!data) return;
             currentSettings = {
                 selectedIp: data.selectedIp || currentSettings.selectedIp,
@@ -836,13 +897,13 @@
                 autoStartChk.checked = currentSettings.autoStart;
             }
         });
-        rt.EventsOn('play-now', (data) => {
+        register('play-now', (data) => {
             if (!data || !data.url) return;
             if (data.auto || chkSync.checked) {
                 playMedia(data.url, data.title || 'DLNA 媒体', true, data.creator || '', data.albumArt || '');
             }
         });
-        rt.EventsOn('dlna-play', () => {
+        register('dlna-play', () => {
             if (!chkSync.checked) return;
             const player = getActivePlayer();
             if (!player) {
@@ -858,7 +919,7 @@
                 }
             });
         });
-        rt.EventsOn('dlna-pause', () => {
+        register('dlna-pause', () => {
             if (!chkSync.checked) return;
             const player = getActivePlayer();
             if (player) {
@@ -866,7 +927,7 @@
                 player.pause();
             }
         });
-        rt.EventsOn('dlna-stop', () => {
+        register('dlna-stop', () => {
             if (!chkSync.checked) return;
             const player = getActivePlayer();
             if (player) {
@@ -875,7 +936,7 @@
                 player.currentTime = 0;
             }
         });
-        rt.EventsOn('dlna-seek', (seconds) => {
+        register('dlna-seek', (seconds) => {
             if (!chkSync.checked) return;
             const player = getActivePlayer();
             if (player) {
@@ -883,19 +944,19 @@
                 player.currentTime = seconds;
             }
         });
-        rt.EventsOn('dlna-volume', (vol) => {
+        register('dlna-volume', (vol) => {
             currentVolume = Math.max(0, Math.min(100, Number(vol) || 0));
             setDLNASyncLock(300);
             audioEl.volume = currentVolume / 100;
             videoEl.volume = currentVolume / 100;
         });
-        rt.EventsOn('dlna-mute', (muted) => {
+        register('dlna-mute', (muted) => {
             currentMuted = !!muted;
             setDLNASyncLock(300);
             audioEl.muted = currentMuted;
             videoEl.muted = currentMuted;
         });
-        rt.EventsOn('tray-toggle-play', () => {
+        register('tray-toggle-play', () => {
             const player = getActivePlayer();
             if (player) {
                 if (player.paused) {
@@ -910,28 +971,38 @@
                 }
             }
         });
+
+        if (!isWails) {
+            const es = new EventSource('/api/events');
+            es.onmessage = (ev) => {
+                try {
+                    const msg = JSON.parse(ev.data);
+                    if (msg && msg.event && handlers[msg.event]) {
+                        handlers[msg.event](msg.data);
+                    }
+                } catch {}
+            };
+        }
     }
 
     async function initApp() {
-        bindWailsEvents();
-        if (AppAPI()) {
-            const state = await AppAPI().GetInitialState();
-            if (state) {
-                currentVolume = typeof state.volume === 'number' ? state.volume : 100;
-                currentMuted = !!state.muted;
-                renderTasks(state.tasks);
-                renderMediaState(state.mediaState);
-                renderInterfaces(state.interfaces, state.currentIp, state.port);
-                updateSSDPWarning(state.ssdpError || '');
-                currentSettings = {
-                    selectedIp: state.currentIp,
-                    downloadDir: state.downloadDir,
-                    defaultDownloadDir: state.defaultDownloadDir,
-                    deviceName: state.deviceName || 'DLNA TT',
-                    defaultDeviceName: state.defaultDeviceName || 'DLNA TT',
-                    autoStart: !!state.autoStart
-                };
-            }
+        bindBackendEvents();
+        const state = await AppAPI().GetInitialState();
+        if (state) {
+            currentVolume = typeof state.volume === 'number' ? state.volume : 100;
+            currentMuted = !!state.muted;
+            renderTasks(state.tasks);
+            renderMediaState(state.mediaState);
+            renderInterfaces(state.interfaces, state.currentIp, state.port);
+            updateSSDPWarning(state.ssdpError || '');
+            currentSettings = {
+                selectedIp: state.currentIp,
+                downloadDir: state.downloadDir,
+                defaultDownloadDir: state.defaultDownloadDir,
+                deviceName: state.deviceName || 'DLNA TT',
+                defaultDeviceName: state.defaultDeviceName || 'DLNA TT',
+                autoStart: !!state.autoStart
+            };
         }
     }
 

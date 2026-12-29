@@ -15,7 +15,7 @@ var assets embed.FS
 var trayIcon []byte
 
 func main() {
-	app := NewApp(trayIcon)
+	app := NewApp(trayIcon, assets)
 
 	err := wails.Run(&options.App{
 		Title:             "DLNA_TT — DLNA 投屏接收与下载器",
