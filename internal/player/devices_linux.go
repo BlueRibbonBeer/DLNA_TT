@@ -3,6 +3,7 @@
 package player
 
 import (
+	"context"
 	"fmt"
 	"os/exec"
 	"regexp"
@@ -90,6 +91,22 @@ func ListAudioDevices() []AudioDevice {
 	return devices
 }
 
+func disconnectOtherBluetooth(keepMAC string) {
+	for mac := range parseBluetoothDeviceSet("devices", "Connected") {
+		if !strings.EqualFold(mac, keepMAC) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = exec.CommandContext(ctx, "bluetoothctl", "disconnect", mac).Run()
+			cancel()
+		}
+	}
+}
+
+func runBluetoothCmdTimeout(timeout time.Duration, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return exec.CommandContext(ctx, "bluetoothctl", args...).CombinedOutput()
+}
+
 // ConnectBluetooth connects a paired Bluetooth audio device by MAC address.
 func ConnectBluetooth(mac string) error {
 	mac = strings.TrimSpace(mac)
@@ -101,7 +118,8 @@ func ConnectBluetooth(mac string) error {
 	btOpMu.Lock()
 	defer btOpMu.Unlock()
 
-	out, err := exec.Command("bluetoothctl", "connect", mac).CombinedOutput()
+	disconnectOtherBluetooth(mac)
+	out, err := runBluetoothCmdTimeout(15*time.Second, "connect", mac)
 	if err != nil {
 		return fmt.Errorf("bluetoothctl connect %s failed: %v (%s)", mac, err, strings.TrimSpace(string(out)))
 	}
@@ -224,15 +242,16 @@ func PairAndConnectBluetooth(mac string) error {
 	btOpMu.Lock()
 	defer btOpMu.Unlock()
 
+	disconnectOtherBluetooth(mac)
 	_ = exec.Command("bluetoothctl", "scan", "off").Run()
 	time.Sleep(300 * time.Millisecond)
 
-	out, err := exec.Command("bluetoothctl", "pair", mac).CombinedOutput()
+	out, err := runBluetoothCmdTimeout(15*time.Second, "pair", mac)
 	if err != nil {
 		outStr := strings.TrimSpace(string(out))
 		if strings.Contains(outStr, "InProgress") {
 			time.Sleep(2 * time.Second)
-			out, err = exec.Command("bluetoothctl", "pair", mac).CombinedOutput()
+			out, err = runBluetoothCmdTimeout(15*time.Second, "pair", mac)
 			outStr = strings.TrimSpace(string(out))
 		}
 		if err != nil && !strings.Contains(outStr, "AlreadyExists") {
@@ -241,7 +260,7 @@ func PairAndConnectBluetooth(mac string) error {
 	}
 	_ = exec.Command("bluetoothctl", "trust", mac).Run()
 	time.Sleep(500 * time.Millisecond)
-	if out, err := exec.Command("bluetoothctl", "connect", mac).CombinedOutput(); err != nil {
+	if out, err := runBluetoothCmdTimeout(15*time.Second, "connect", mac); err != nil {
 		return fmt.Errorf("连接失败: %v (%s)", err, strings.TrimSpace(string(out)))
 	}
 	return nil
