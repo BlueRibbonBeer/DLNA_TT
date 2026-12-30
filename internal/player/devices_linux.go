@@ -9,7 +9,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+)
+
+var (
+	btOpMu sync.Mutex
+	btBusy atomic.Bool
 )
 
 var aplayLineRe = regexp.MustCompile(`^card\s+(\d+):\s+([^\s]+)\s+\[([^\]]+)\],\s+device\s+(\d+):\s+([^\[]+)\[([^\]]+)\]`)
@@ -89,6 +96,11 @@ func ConnectBluetooth(mac string) error {
 	if mac == "" {
 		return fmt.Errorf("empty bluetooth MAC address")
 	}
+	btBusy.Store(true)
+	defer btBusy.Store(false)
+	btOpMu.Lock()
+	defer btOpMu.Unlock()
+
 	out, err := exec.Command("bluetoothctl", "connect", mac).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("bluetoothctl connect %s failed: %v (%s)", mac, err, strings.TrimSpace(string(out)))
@@ -128,6 +140,11 @@ func ScanBluetooth(seconds int) ([]ScannedBluetoothDevice, error) {
 	if seconds <= 0 || seconds > 15 {
 		seconds = 6
 	}
+	btBusy.Store(true)
+	defer btBusy.Store(false)
+	btOpMu.Lock()
+	defer btOpMu.Unlock()
+
 	_ = exec.Command("bluetoothctl", "power", "on").Run()
 	_ = exec.Command("bluetoothctl", "pairable", "on").Run()
 	_ = exec.Command("bluetoothctl", "scan", "off").Run()
@@ -202,9 +219,23 @@ func PairAndConnectBluetooth(mac string) error {
 	if mac == "" {
 		return fmt.Errorf("empty bluetooth MAC address")
 	}
-	if out, err := exec.Command("bluetoothctl", "pair", mac).CombinedOutput(); err != nil {
+	btBusy.Store(true)
+	defer btBusy.Store(false)
+	btOpMu.Lock()
+	defer btOpMu.Unlock()
+
+	_ = exec.Command("bluetoothctl", "scan", "off").Run()
+	time.Sleep(300 * time.Millisecond)
+
+	out, err := exec.Command("bluetoothctl", "pair", mac).CombinedOutput()
+	if err != nil {
 		outStr := strings.TrimSpace(string(out))
-		if !strings.Contains(outStr, "AlreadyExists") {
+		if strings.Contains(outStr, "InProgress") {
+			time.Sleep(2 * time.Second)
+			out, err = exec.Command("bluetoothctl", "pair", mac).CombinedOutput()
+			outStr = strings.TrimSpace(string(out))
+		}
+		if err != nil && !strings.Contains(outStr, "AlreadyExists") {
 			return fmt.Errorf("配对失败: %v (%s)", err, outStr)
 		}
 	}
@@ -219,9 +250,13 @@ func PairAndConnectBluetooth(mac string) error {
 // EnsureBluetoothConnected checks if a Bluetooth device is connected and attempts to reconnect if not.
 func EnsureBluetoothConnected(mac string) (bool, error) {
 	mac = strings.TrimSpace(mac)
-	if mac == "" {
+	if mac == "" || btBusy.Load() {
 		return false, nil
 	}
+	if !btOpMu.TryLock() {
+		return false, nil
+	}
+	defer btOpMu.Unlock()
 	// Check if controller is available
 	if out, err := exec.Command("bluetoothctl", "show").CombinedOutput(); err != nil || strings.Contains(string(out), "No default controller") {
 		return false, nil

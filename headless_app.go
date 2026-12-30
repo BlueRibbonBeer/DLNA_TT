@@ -503,13 +503,28 @@ func (a *App) ConnectBluetooth(mac string) error {
 func (a *App) bluetoothWatchdog(stopCh <-chan struct{}) {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
+	failCount := 0
+	lastDev := ""
+	ticks := 0
 	for {
 		select {
 		case <-stopCh:
 			return
 		case <-ticker.C:
 			dev := a.audioDevice
+			if dev != lastDev {
+				lastDev = dev
+				failCount = 0
+				ticks = 0
+			}
 			if !strings.HasPrefix(dev, "alsa/bluealsa:DEV=") {
+				continue
+			}
+			ticks++
+			// Back off when target speaker stays offline: after 3 failures check every 30s, after 6 check every 60s
+			if failCount >= 6 && ticks%6 != 0 {
+				continue
+			} else if failCount >= 3 && ticks%3 != 0 {
 				continue
 			}
 			rest := strings.TrimPrefix(dev, "alsa/bluealsa:DEV=")
@@ -519,9 +534,10 @@ func (a *App) bluetoothWatchdog(stopCh <-chan struct{}) {
 			}
 			reconnected, err := player.EnsureBluetoothConnected(mac)
 			if err != nil {
-				// Quietly ignore when speaker is powered off; only log if needed
+				failCount++
 				continue
 			}
+			failCount = 0
 			if reconnected {
 				log.Printf("[Bluetooth] Auto-reconnected to %s", mac)
 				if a.mpv != nil {
