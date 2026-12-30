@@ -575,8 +575,9 @@
                 }
                 btScanResults.innerHTML = list.map(d => {
                     const tag = d.connected ? '已连接' : (d.paired ? '已配对' : '未配对');
+                    const rssiText = d.rssi ? ` · ${d.rssi}dBm` : '';
                     return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 6px;border-bottom:1px solid #e2e8f0;font-size:12px;">
-                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>${escapeHtml(d.name)}</strong> <span style="color:#64748b;">(${d.mac} · ${tag})</span></span>
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"><strong>${escapeHtml(d.name)}</strong> <span style="color:#64748b;">(${d.mac} · ${tag}${rssiText})</span></span>
                         <button type="button" class="btn btn-primary" style="padding:3px 8px;font-size:11px;flex-shrink:0;" onclick="window.pairAndUseBluetooth('${d.mac}', '${escapeHtml(d.name).replace(/'/g, '')}')">配对并切换</button>
                     </div>`;
                 }).join('');

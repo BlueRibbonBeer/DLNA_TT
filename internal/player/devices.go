@@ -15,4 +15,5 @@ type ScannedBluetoothDevice struct {
 	Name      string `json:"name"`
 	Paired    bool   `json:"paired"`
 	Connected bool   `json:"connected"`
+	RSSI      int    `json:"rssi,omitempty"`
 }

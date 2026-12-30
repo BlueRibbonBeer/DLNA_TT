@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os/exec"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -119,13 +121,28 @@ func parseBluetoothDeviceSet(args ...string) map[string]string {
 	return res
 }
 
-// ScanBluetooth scans for nearby named Bluetooth devices.
+var rssiLineRe = regexp.MustCompile(`RSSI:\s*(?:0x[0-9a-fA-F]+\s*\()?(-?\d+)`)
+
+// ScanBluetooth scans for nearby named Bluetooth devices and sorts them by signal strength (RSSI).
 func ScanBluetooth(seconds int) ([]ScannedBluetoothDevice, error) {
 	if seconds <= 0 || seconds > 15 {
 		seconds = 6
 	}
 	_ = exec.Command("bluetoothctl", "power", "on").Run()
-	_ = exec.Command("bluetoothctl", "--timeout", fmt.Sprintf("%d", seconds), "scan", "on").Run()
+	_ = exec.Command("bluetoothctl", "pairable", "on").Run()
+	_ = exec.Command("bluetoothctl", "scan", "off").Run()
+	scanOut, _ := exec.Command("bluetoothctl", "--timeout", fmt.Sprintf("%d", seconds), "scan", "on").CombinedOutput()
+
+	// Parse RSSI values seen during the live scan
+	rssiMap := make(map[string]int)
+	scanRssiRe := regexp.MustCompile(`Device\s+([0-9A-Fa-f:]{17})\s+RSSI:\s*(?:0x[0-9a-fA-F]+\s*\()?(-?\d+)`)
+	for _, line := range strings.Split(string(scanOut), "\n") {
+		if m := scanRssiRe.FindStringSubmatch(line); len(m) == 3 {
+			if val, err := strconv.Atoi(m[2]); err == nil && val < 0 {
+				rssiMap[strings.ToUpper(m[1])] = val
+			}
+		}
+	}
 
 	allDevs := parseBluetoothDeviceSet("devices")
 	pairedDevs := parseBluetoothDeviceSet("devices", "Paired")
@@ -139,13 +156,43 @@ func ScanBluetooth(seconds int) ([]ScannedBluetoothDevice, error) {
 		}
 		_, paired := pairedDevs[mac]
 		_, connected := connectedDevs[mac]
+		rssi := rssiMap[strings.ToUpper(mac)]
+		if rssi == 0 {
+			if infoOut, err := exec.Command("bluetoothctl", "info", mac).Output(); err == nil {
+				if m := rssiLineRe.FindStringSubmatch(string(infoOut)); len(m) == 2 {
+					if val, err := strconv.Atoi(m[1]); err == nil && val < 0 {
+						rssi = val
+					}
+				}
+			}
+		}
 		list = append(list, ScannedBluetoothDevice{
 			MAC:       mac,
 			Name:      name,
 			Paired:    paired,
 			Connected: connected,
+			RSSI:      rssi,
 		})
 	}
+
+	// Sort strongest signal first (e.g. -40 > -85; unknown 0 at the bottom)
+	sort.Slice(list, func(i, j int) bool {
+		ri, rj := list[i].RSSI, list[j].RSSI
+		if ri == 0 && rj == 0 {
+			return list[i].Name < list[j].Name
+		}
+		if ri == 0 {
+			return false
+		}
+		if rj == 0 {
+			return true
+		}
+		if ri != rj {
+			return ri > rj
+		}
+		return list[i].Name < list[j].Name
+	})
+
 	return list, nil
 }
 
