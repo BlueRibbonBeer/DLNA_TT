@@ -43,6 +43,7 @@
 
 - **接口**：`POST /api/intercom/send?from=&duration=`（原始音频字节，Content-Type 为 `audio/*`）、`GET /api/intercom/audio?id=`、`POST /api/intercom/finished`、`GET /api/intercom/state`；事件 `intercom-state` / `intercom-play` / `intercom-end`。
 - **互斥与时长**：`intercomManager` 串行占用；忙碌返回 `{ok:false,busy:true,error:"正在喊话中，请稍候"}`（HTTP 409）。结束由 `duration+0.8s` 定时器兜底；headless 替换模式可被 mpv 的 `end-file` 提前结束。
+- **按住说话 + 下滑取消（前端手势）**：PTT 按钮 `pointerdown` 记录 `startY` 并开始录音；`pointermove` 时 `clientY - startY >= INTERCOM_CANCEL_DISTANCE(70px)` 进入 `ic.cancelArmed`，UI 切换为灰色“松开 取消”+ 指引高亮；`pointerup` 时 `cancelArmed` 为真则 `stopIntercomRecording(true)` 丢弃，否则发送。`pointercancel`/`lostpointercapture`/窗口 `blur` 一律按取消处理（防误发送）；键盘按住空格/回车说话、按住期间 `Esc` 取消。权限弹窗期间松手（`!ic.pressing`）不得再开始录音。
 - **mpv 叠加（NAS 放歌中）必须用 `af=lavfi` 方案**：`lavfi=graph="volume=<g>[m];amovie=filename=<临时文件>[ic];[m][ic]amix=inputs=2:normalize=0:duration=first"`，喊话结束/被打断时 `set_property af ""` 并在 Go 侧恢复音量/静音。
   - **不要**用 `audio-add` + `lavfi-complex`：mpv 0.35 上外部音轨按主文件时间轴从 0 秒对齐（歌曲播到中段后再加入只能听到喊话尾部甚至无声）；清掉 `lavfi-complex` 后音乐音轨不会重新选中（`aid=false`，`time-pos` 冻结），音乐直接停摆。这是实测结论，别再走回头路。
   - `amovie` 的 filename 直接嵌入滤镜串，路径只允许安全字符（临时目录 `/tmp/dlna_tt_intercom/<hex>.<ext>` 满足）。

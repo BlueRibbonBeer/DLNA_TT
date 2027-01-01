@@ -149,7 +149,7 @@
 				<div id="intercom-unsupported" class="intercom-warn hidden"></div>
 
 				<p id="intercom-hint" class="intercom-hint">
-					按住下方按钮说话，松开立即从音箱播放；音乐会自动压低音量作为背景，喊话结束后恢复。单次最长 60 秒。
+					<strong>按住</strong>下方按钮说话，<strong>松开</strong>立即从音箱播放；按住时<strong>向下滑动再松开</strong>可取消本次喊话（不影响正在播放的音乐）。音乐会自动压低音量作为背景，喊话结束后恢复。单次最长 60 秒。
 				</p>
 
 				<div class="intercom-stage">
@@ -162,6 +162,10 @@
 					</button>
 					<div id="ptt-timer" class="ptt-timer">00:00 / 01:00</div>
 					<div class="ptt-meter"><div id="ptt-meter-fill" class="ptt-meter-fill"></div></div>
+					<div id="ptt-guide" class="ptt-guide">
+						<span class="ptt-guide-arrow" aria-hidden="true">↓</span>
+						<span id="ptt-guide-text">按住说话 · 松开发送 · 下滑取消</span>
+					</div>
 				</div>
 
 				<div class="intercom-actions">
@@ -1386,14 +1390,22 @@
         pttLabel: document.getElementById('ptt-label'),
         timer: document.getElementById('ptt-timer'),
         meterFill: document.getElementById('ptt-meter-fill'),
-        cancelBtn: document.getElementById('btn-intercom-cancel')
+        cancelBtn: document.getElementById('btn-intercom-cancel'),
+        guide: document.getElementById('ptt-guide'),
+        guideText: document.getElementById('ptt-guide-text')
     };
+
+    // 按住说话时，手指/鼠标相对按下位置向下滑动超过该距离即进入“松开取消”状态
+    const INTERCOM_CANCEL_DISTANCE = 70;
 
     let intercomServerState = { state: 'idle' };
     let intercomHttpsPort = 0;
     let intercomCurrentIp = '';
 
     const ic = {
+        pressing: false,      // 指针/按键是否仍处于按下状态
+        startY: 0,            // 按下时的纵坐标（用于下滑取消判定）
+        cancelArmed: false,   // 已下滑超过阈值：此时松手 = 取消而不是发送
         recording: false,
         finalizing: false,
         sending: false,
@@ -1614,10 +1626,13 @@
 
         if (intercomEls.badge) intercomEls.badge.classList.toggle('hidden', !busy);
 
+        const cancelArmed = !!(ic.recording && ic.cancelArmed);
         const showBanner = busy || ic.recording || ic.sending;
         intercomEls.banner.classList.toggle('hidden', !showBanner);
-        if (ic.recording) {
-            intercomEls.bannerText.textContent = '正在录音…松开按钮即发送';
+        if (cancelArmed) {
+            intercomEls.bannerText.textContent = '正在录音…已滑动到取消区，松开将取消本次喊话';
+        } else if (ic.recording) {
+            intercomEls.bannerText.textContent = '正在录音…松开即发送，按住向下滑动可取消';
         } else if (ic.sending) {
             intercomEls.bannerText.textContent = '正在发送录音…';
         } else if (busy) {
@@ -1628,7 +1643,10 @@
         // 因此录制期间不禁用，发送时会由服务端返回“请稍候”。
         intercomEls.ptt.disabled = !supported || ic.sending || (busy && !ic.recording);
         intercomEls.ptt.classList.toggle('recording', ic.recording);
-        if (ic.recording) {
+        intercomEls.ptt.classList.toggle('cancel-armed', cancelArmed);
+        if (cancelArmed) {
+            intercomEls.pttLabel.textContent = '松开 取消';
+        } else if (ic.recording) {
             intercomEls.pttLabel.textContent = '松开 发送';
         } else if (ic.sending) {
             intercomEls.pttLabel.textContent = '正在发送…';
@@ -1636,6 +1654,19 @@
             intercomEls.pttLabel.textContent = '正在喊话中';
         } else {
             intercomEls.pttLabel.textContent = '按住说话';
+        }
+
+        // 手势指引：空闲时展示三句口诀；录音中提示下滑取消；进入取消区后高亮“松开取消”
+        if (intercomEls.guide && intercomEls.guideText) {
+            intercomEls.guide.classList.toggle('cancel-armed', cancelArmed);
+            intercomEls.guide.classList.toggle('recording', !!ic.recording && !cancelArmed);
+            if (cancelArmed) {
+                intercomEls.guideText.textContent = '松开手指，取消本次喊话';
+            } else if (ic.recording) {
+                intercomEls.guideText.textContent = '向下滑动，取消发送';
+            } else {
+                intercomEls.guideText.textContent = '按住说话 · 松开发送 · 下滑取消';
+            }
         }
         intercomEls.cancelBtn.classList.toggle('hidden', !ic.recording);
 
@@ -1691,8 +1722,8 @@
             showToast('无法录音', msg);
             return;
         }
-        // 权限弹窗期间可能已发生状态变化
-        if (ic.recording || ic.finalizing || ic.sending) {
+        // 权限弹窗期间可能已发生状态变化；若用户已经松手/移开则不再开始录音
+        if (ic.recording || ic.finalizing || ic.sending || !ic.pressing) {
             stream.getTracks().forEach(t => t.stop());
             return;
         }
@@ -1746,7 +1777,8 @@
         startMicMeter(stream);
         ic.tickTimer = setInterval(updateRecordingClock, 100);
         ic.autoStopTimer = setTimeout(() => {
-            if (ic.recording) stopIntercomRecording(false);
+            // 达到 60 秒上限自动结束：只要没有处于“下滑取消”状态就发送
+            if (ic.recording) stopIntercomRecording(ic.cancelArmed);
         }, INTERCOM_MAX_SECONDS * 1000);
         updateIntercomUI();
     }
@@ -1786,6 +1818,7 @@
             const recorder = ic.recorder;
             ic.recorder = null;
             if (ic.canceled) {
+                showToast('已取消本次喊话', '录音已丢弃，没有发送到音箱');
                 updateIntercomUI();
                 return;
             }
@@ -1835,7 +1868,9 @@
     }
 
     function closeIntercomModal() {
+        ic.pressing = false;
         if (ic.recording) stopIntercomRecording(true);
+        ic.cancelArmed = false;
         intercomEls.modal.classList.add('hidden');
     }
 
@@ -1845,7 +1880,42 @@
     intercomEls.modal.addEventListener('click', (e) => {
         if (e.target === intercomEls.modal) closeIntercomModal();
     });
-    intercomEls.cancelBtn.addEventListener('click', () => stopIntercomRecording(true));
+    intercomEls.cancelBtn.addEventListener('click', () => {
+        ic.pressing = false;
+        ic.cancelArmed = false;
+        stopIntercomRecording(true);
+    });
+
+    // 按住录音 → 向下滑动越过阈值进入“松开取消” → 松手：在取消区=丢弃，否则=发送
+    function beginPttPress(clientY) {
+        ic.pressing = true;
+        ic.startY = Number(clientY) || 0;
+        ic.cancelArmed = false;
+        startIntercomRecording();
+    }
+
+    function updatePttDrag(clientY) {
+        if (!ic.pressing) return;
+        const dy = (Number(clientY) || 0) - ic.startY;
+        const armed = dy >= INTERCOM_CANCEL_DISTANCE;
+        if (armed === ic.cancelArmed) return;
+        ic.cancelArmed = armed;
+        if (armed && navigator.vibrate) {
+            try {
+                navigator.vibrate(15);
+            } catch {}
+        }
+        updateIntercomUI();
+    }
+
+    function endPttPress(canceledBySystem) {
+        if (!ic.pressing && !ic.recording) return;
+        const canceled = !!(ic.canceled || ic.cancelArmed || canceledBySystem);
+        ic.pressing = false;
+        if (ic.recording) stopIntercomRecording(canceled);
+        ic.cancelArmed = false;
+        updateIntercomUI();
+    }
 
     intercomEls.ptt.addEventListener('pointerdown', (e) => {
         if (e.pointerType === 'mouse' && e.button !== 0) return;
@@ -1853,29 +1923,48 @@
         try {
             intercomEls.ptt.setPointerCapture(e.pointerId);
         } catch {}
-        startIntercomRecording();
+        beginPttPress(e.clientY);
     });
-    const pttRelease = (e) => {
+    intercomEls.ptt.addEventListener('pointermove', (e) => {
+        if (!ic.pressing) return;
+        e.preventDefault();
+        updatePttDrag(e.clientY);
+    });
+    intercomEls.ptt.addEventListener('pointerup', (e) => {
+        e.preventDefault();
+        endPttPress(false);
+    });
+    intercomEls.ptt.addEventListener('pointercancel', (e) => {
         if (e) e.preventDefault();
-        if (ic.recording) stopIntercomRecording(false);
-    };
-    intercomEls.ptt.addEventListener('pointerup', pttRelease);
-    intercomEls.ptt.addEventListener('pointercancel', pttRelease);
+        endPttPress(true);
+    });
     intercomEls.ptt.addEventListener('lostpointercapture', () => {
-        if (ic.recording) stopIntercomRecording(false);
+        // 正常松手时 recording 已在 pointerup 中结束；此处只兜底处理异常丢失捕获的情况，按取消处理更安全
+        if (ic.recording || ic.pressing) endPttPress(true);
     });
     intercomEls.ptt.addEventListener('contextmenu', (e) => e.preventDefault());
+
+    // 键盘：按住空格/回车说话，松开发送；按住期间按 Esc 立即取消
     intercomEls.ptt.addEventListener('keydown', (e) => {
         if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
             e.preventDefault();
-            startIntercomRecording();
+            beginPttPress(0);
+        } else if (e.key === 'Escape' && ic.recording) {
+            e.preventDefault();
+            ic.cancelArmed = true;
+            endPttPress(true);
         }
     });
     intercomEls.ptt.addEventListener('keyup', (e) => {
         if (e.key === ' ' || e.key === 'Enter') {
             e.preventDefault();
-            if (ic.recording) stopIntercomRecording(false);
+            endPttPress(false);
         }
+    });
+
+    // 窗口失焦/切到后台时无法保证还能收到 pointerup/keyup：视为取消，避免意外发送
+    window.addEventListener('blur', () => {
+        if (ic.recording || ic.pressing) endPttPress(true);
     });
 
     function bindBackendEvents() {
