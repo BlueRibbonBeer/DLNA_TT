@@ -3,12 +3,17 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
+	"strconv"
+	"strings"
 	"sync"
 
 	"dlna_tt/internal/dlna"
+	"dlna_tt/internal/intercom"
 )
 
 type sseHub struct {
@@ -111,21 +116,27 @@ func (a *App) registerWebRoutes(srv *dlna.Server, assets embed.FS) {
 	}))
 
 	srv.RegisterRoute("/api/task/pause", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ ID string `json:"id"` }
+		var body struct {
+			ID string `json:"id"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		a.PauseTask(body.ID)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
 
 	srv.RegisterRoute("/api/task/resume", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ ID string `json:"id"` }
+		var body struct {
+			ID string `json:"id"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		a.ResumeTask(body.ID)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
 
 	srv.RegisterRoute("/api/task/remove", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ ID string `json:"id"` }
+		var body struct {
+			ID string `json:"id"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		a.RemoveTask(body.ID)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -142,7 +153,9 @@ func (a *App) registerWebRoutes(srv *dlna.Server, assets embed.FS) {
 	}))
 
 	srv.RegisterRoute("/api/player/state", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ State string `json:"state"` }
+		var body struct {
+			State string `json:"state"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		a.ReportPlayerStateChange(body.State)
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
@@ -226,7 +239,9 @@ func (a *App) registerWebRoutes(srv *dlna.Server, assets embed.FS) {
 	}))
 
 	srv.RegisterRoute("/api/audio-device", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ Device string `json:"device"` }
+		var body struct {
+			Device string `json:"device"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if err := a.SetAudioDevice(body.Device); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
@@ -236,7 +251,9 @@ func (a *App) registerWebRoutes(srv *dlna.Server, assets embed.FS) {
 	}))
 
 	srv.RegisterRoute("/api/bluetooth/connect", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ MAC string `json:"mac"` }
+		var body struct {
+			MAC string `json:"mac"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if err := a.ConnectBluetooth(body.MAC); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": err.Error()})
@@ -255,7 +272,9 @@ func (a *App) registerWebRoutes(srv *dlna.Server, assets embed.FS) {
 	}))
 
 	srv.RegisterRoute("/api/bluetooth/pair", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body struct{ MAC string `json:"mac"` }
+		var body struct {
+			MAC string `json:"mac"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		devID, err := a.PairAndSwitchBluetooth(body.MAC)
 		if err != nil {
@@ -282,4 +301,80 @@ func (a *App) registerWebRoutes(srv *dlna.Server, assets embed.FS) {
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
+
+	// --- Intercom ("喊话") API ---
+	srv.RegisterRoute("/api/intercom/send", http.HandlerFunc(a.handleIntercomSend))
+	srv.RegisterRoute("/api/intercom/audio", http.HandlerFunc(a.handleIntercomAudio))
+	srv.RegisterRoute("/api/intercom/finished", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID string `json:"id"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		a.ReportIntercomFinished(body.ID)
+		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	}))
+	srv.RegisterRoute("/api/intercom/state", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, a.GetIntercomState())
+	}))
+}
+
+// handleIntercomSend accepts a raw audio upload: POST /api/intercom/send?from=<name>&duration=<sec>
+// with the audio bytes as request body and the audio MIME type in Content-Type.
+func (a *App) handleIntercomSend(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, IntercomSendResult{OK: false, Error: "仅支持 POST"})
+		return
+	}
+	query := r.URL.Query()
+	from := query.Get("from")
+	duration, _ := strconv.ParseFloat(query.Get("duration"), 64)
+	mime := r.Header.Get("Content-Type")
+
+	r.Body = http.MaxBytesReader(w, r.Body, intercom.MaxClipBytes+1024)
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		msg := "读取录音数据失败"
+		status := http.StatusBadRequest
+		if errors.As(err, &maxErr) {
+			msg = "录音数据超过大小上限（5MB）"
+			status = http.StatusRequestEntityTooLarge
+		}
+		writeJSON(w, status, IntercomSendResult{OK: false, Error: msg})
+		return
+	}
+	res := a.sendIntercomRaw(mime, from, data, duration)
+	status := http.StatusOK
+	if !res.OK {
+		switch {
+		case res.Busy:
+			status = http.StatusConflict
+		case strings.Contains(res.Error, "上限"):
+			status = http.StatusRequestEntityTooLarge
+		default:
+			status = http.StatusBadRequest
+		}
+	}
+	writeJSON(w, status, res)
+}
+
+// handleIntercomAudio serves a stored clip: GET /api/intercom/audio?id=<id>.
+func (a *App) handleIntercomAudio(w http.ResponseWriter, r *http.Request) {
+	if a.intercom == nil {
+		http.Error(w, "intercom not ready", http.StatusServiceUnavailable)
+		return
+	}
+	clip := a.intercom.store.Get(r.URL.Query().Get("id"))
+	if clip == nil {
+		http.Error(w, "clip not found", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", clip.Mime)
+	w.Header().Set("Content-Length", strconv.Itoa(len(clip.Data)))
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(clip.Data)
+	}
 }

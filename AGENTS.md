@@ -1,35 +1,60 @@
 # Agent 避坑与快速上手指南 (AGENTS.md)
 
-未来在此仓库工作的 OpenCode 或其他 Agent 请务必遵守以下 Repo 特定规则，以避免多网卡广播、端口冲突及同步逻辑中的常见错误。
+未来在此仓库工作的 OpenCode 或其他 Agent 请务必遵守以下 Repo 特定规则，以避免多网卡广播、端口冲突、mpv 控制及同步逻辑中的常见错误。
 
-## 1. 核心架构与运行命令
+## 1. 核心架构与构建校验
 
-- **主入口**: `src/server.ts` (基于 Express, Socket.io 与 node-ssdp)
-- **下载逻辑**: `src/downloader.ts` (并发数上限为 5，队列容量上限为 50，支持 node-id3 写入及本地文件跳过)
-- **编译校验**: 每次修改后，必须运行 `npx tsc --noEmit` 进行 TypeScript 严格类型检查。由于配置了 `"exactOptionalPropertyTypes": true`，所有可选属性（如 `creator?: string`）在赋 `undefined` 值或作为变量处理时，在定义中应声明为 `creator?: string | undefined;`。
-- **启动命令**: 
-  - 自动匹配网卡启动: `npm start`
-  - 手动指定 IP 启动: `npm start -- <局域网物理IP>` (如 `npm start -- 192.168.1.100`)
+- **语言/框架**：Go 1.26 + Wails v2（桌面版，构建标签 `!headless`），同一份代码用 `headless` 构建标签编译为 Linux 无头服务版（飞牛 NAS）。
+- **入口**：`main.go` + `app.go`（桌面版，Wails 绑定、托盘）；`headless_app.go` + `headless_intercom.go`（无头版，systemd 托管）。
+- **核心包**：
+  - `internal/dlna/`：UPnP HTTP/SOAP、GENA 事件、SSDP、`/media/` 与 `/proxy`，以及同端口的 Web UI / `extraRoutes`（`RegisterRoute`）和额外 HTTPS 监听（`StartHTTPS`）。
+  - `internal/downloader/`：并发下载（上限 5、队列 50）与 MP3 ID3 去重。
+  - `internal/player/mpv.go`：通过 JSON IPC Socket 控制后台 `mpv`（桌面版不使用 mpv，由前端 `<audio>` 播放）。
+  - `internal/intercom/`：喊话录音内存存储（`store.go`）与局域网 HTTPS 自签名证书（`cert.go`）。
+- **前端**：`frontend/index.html`（单文件内联 JS + 样式在 `styles.css`），用 `isWails` 判断走 Wails 绑定还是 HTTP `/api/*`（路由在 `web_bridge.go`）。新增后端能力时两套入口都要补：`App` 方法 + `web_bridge.go` 路由 + `Bridge` 封装，桌面版还要重新 `wails build` 生成绑定。
+- **校验命令**（每次修改后至少跑这些，不要用 `npx tsc`，本项目没有 TS/Node 构建）：
+  ```bash
+  gofmt -l .
+  go build -buildvcs=false ./...
+  go vet -buildvcs=false ./...
+  go vet -buildvcs=false -tags headless ./...
+  go test -buildvcs=false ./...
+  # 交叉编译 NAS 版
+  GOOS=linux GOARCH=amd64 go build -buildvcs=false -tags headless -o build/bin/dlna_tt_linux_amd64 .
+  # Windows 桌面版发布
+  wails build
+  ```
+- **Git 坑**：本机仓库可能报 `dubious ownership`，使用 `git -c safe.directory=D:/D_DEV/ToyProject/DLNA_TT ...`；`go build` 需要 `-buildvcs=false`。
 
 ## 2. 局域网 SSDP 广播与网络天坑
 
-- **虚拟网卡干扰**: 电脑中有 Docker, VMware, VPN, Clash TUN (`198.18.x.x`) 等虚拟网卡时，SSDP 默认可能绑定错误网卡导致手机搜不到设备。启动时控制台会打印活跃 IPv4 网卡列表。如果手机搜不到，必须要求用户通过 `npm start -- <物理网卡IP>` 指定与其手机在同一 WiFi 网段下的真实物理网卡 IP 启动。
-- **SSDP 端口占用故障**: 在 Windows 系统上运行常因系统自带的 `SSDP Discovery` (SSDPSRV) 服务独占 `1900` 端口而抛出 `Error: No sockets available, cannot start.` 错误。服务器已有 `try...catch` 保护 HTTP 服务不崩，如遇到此冲突，提示用户在管理员终端执行 `net stop SSDPSRV` 关闭该服务以释放 1900 端口。
+- **虚拟网卡干扰**：Docker/VMware/VPN/Clash TUN（`198.18.x.x`）等虚拟网卡可能让 SSDP 绑错网卡。`GetLocalIP` 会优先物理局域网网卡；手机搜不到时，在界面「设置」中切换监听网卡，或启动参数 `-ip <局域网物理IP>`（桌面版传 `-- <IP>`）。
+- **SSDP 端口占用**：Windows 上 `SSDP Discovery`(SSDPSRV) 独占 1900 时 `ssdp.Start` 报 `No sockets available, cannot start.`，HTTP 服务与 HTTPS 仍会启动；提示管理员执行 `net stop SSDPSRV`。
+- **端口**：HTTP `38200`、喊话 HTTPS `38443`（`dlna.DefaultHTTPSPort`），Windows 防火墙需放行 UDP 1900 + TCP 38200 + TCP 38443。
 
-## 3. 双向控制与进度跳转同步
+## 3. 播放、事件与双向同步
 
-- **手机 UI 进度条不跳转问题**: 手机端轮询进度是通过调用 `GetPositionInfo`。若该响应中的 `TrackMetaData` 为空，手机端会丢弃该进度。因此在 `SetAVTransportURI` 时，服务器必须在 `currentMedia.metadata` 中缓存手机发来的原始元数据 XML，并在 `GetPositionInfo` 的 `<TrackMetaData>` 节点中通过 `escapeXml` 函数对其进行合规实体化转义后返回。
-- **防止进度同步回环振荡**: PC 前端在收到手机跳转 `dlna-seek` 事件并修改 `currentTime` 时，会产生原生 `seeking` -> `timeupdate` 的反馈上报，导致进度被手机反复拉回。前端在 `dlna-seek` 时应开启 `isDLNASeeking = true` 锁，锁定 1 秒上报，以阻断事件环路冲突。
-- **PC网页端切歌同步手机**: PC网页播放新文件时，前端必须通过 Socket 发送 `player-media-change` 事件通知后端更新 `currentMedia.uri` 和 `currentMedia.title`，这样手机在下一次轮询进度时，检测到当前 TrackURI 的改变，才会自动将手机端的歌名与封面切换为新歌。
+- **事件统一走 `App.Emit`**：桌面版发 Wails runtime 事件，同时经 `sseHub` 广播给网页端 `/api/events`；前端在 `bindBackendEvents()` 注册处理。
+- **headless 的媒体控制有两个入口**：DLNA 手机指令走 `Emit("play-now"/"dlna-play"/...)`；**网页遥控走 `RemoteControl()`（`/api/player/control`），不经过 `Emit`**。任何"用户操作优先"的逻辑（如打断喊话）两处都要处理。
+- **防止进度同步回环**：前端 `dlna-seek` 时开启 `isDLNASeeking` 锁 1 秒；喊话压低音乐期间用 `isIntercomDucking()` 抑制 `volumechange` 上报（否则会被当成用户调音量写回 DLNA）。
+- **mpv 回调必须经 `dispatch` 到串行 goroutine**：`readEvents` 所在的 IPC 读线程绝不能被同步命令等待（`sendCommandSync` 需要它读响应），否则死锁/超时。
 
-## 4. 本地文件去重校验
+## 4. 语音喊话（最容易踩坑）
 
-- **去重不仅看歌名，还看作者**: 去重只在本地同名且文件大小非 0 时触发。对于 `.mp3` 音频，必须使用 `node-id3` 读取本地 MP3 的 `artist` 标签：
-  - 如果本地文件的 `artist` 与推送来的 `creator` **不一致**，说明是不同歌手的同名歌曲，**不能跳过下载**。下载器会自动将新任务的文件名改名为 `${创作者} - ${原歌名}.mp3`，然后再行启动后台下载以防覆盖。
-  - 只有同名且作者一致，或者非 MP3 文件，才会被标记为 `100% Completed` 并直接跳过网络下载。
+- **接口**：`POST /api/intercom/send?from=&duration=`（原始音频字节，Content-Type 为 `audio/*`）、`GET /api/intercom/audio?id=`、`POST /api/intercom/finished`、`GET /api/intercom/state`；事件 `intercom-state` / `intercom-play` / `intercom-end`。
+- **互斥与时长**：`intercomManager` 串行占用；忙碌返回 `{ok:false,busy:true,error:"正在喊话中，请稍候"}`（HTTP 409）。结束由 `duration+0.8s` 定时器兜底；headless 替换模式可被 mpv 的 `end-file` 提前结束。
+- **mpv 叠加（NAS 放歌中）必须用 `af=lavfi` 方案**：`lavfi=graph="volume=<g>[m];amovie=filename=<临时文件>[ic];[m][ic]amix=inputs=2:normalize=0:duration=first"`，喊话结束/被打断时 `set_property af ""` 并在 Go 侧恢复音量/静音。
+  - **不要**用 `audio-add` + `lavfi-complex`：mpv 0.35 上外部音轨按主文件时间轴从 0 秒对齐（歌曲播到中段后再加入只能听到喊话尾部甚至无声）；清掉 `lavfi-complex` 后音乐音轨不会重新选中（`aid=false`，`time-pos` 冻结），音乐直接停摆。这是实测结论，别再走回头路。
+  - `amovie` 的 filename 直接嵌入滤镜串，路径只允许安全字符（临时目录 `/tmp/dlna_tt_intercom/<hex>.<ext>` 满足）。
+- **降级路径（音乐暂停/停止或滤镜链失败）**：`PlayIntercomReplace` 替换播放并设 `suppressDLNA=true` 屏蔽进度/状态/结束上报（防止手机自动下一曲）；结束后 `PlayURLAt(uri, pos, pauseAfter)` 恢复，位置优先用 `mpv.GetTimePos()` 精确查询。
+- **mpv 版本差异**：`loadfile url replace -1 start=X` 是 mpv ≥0.38 语法，<0.38 为 `loadfile url replace start=X`；启动时用 `mpv --version` 探测（`ParseMPVMinor`），未知时两种都试。**不要**在 `monitorLoop` 启动前发需要响应的 IPC 命令（会超时）。
+- **`start-file` 事件要读 `p.paused`**：暂停状态下 loadfile 仍是暂停（`PAUSED_PLAYBACK`）；`PlayURL` 先 `pause=false` 再 `loadfile`。
+- **浏览器录音必须安全上下文**：`https://<IP>:38443/`（自签证书 `intercom-cert.pem`/`intercom-key.pem` 保存在程序目录，覆盖全部网卡 IP，IP 变化时下次启动重签）或 `localhost`；Wails 窗口的 `http://wails.localhost` 下 WebView2 默认放行麦克风。HTTP 局域网 IP 下前端会提示改用 HTTPS 地址。
+- **无鉴权**：喊话接口当前没有口令，仅适用于可信局域网；不要把它暴露到公网（文档中已注明）。
 
-## 5. 本地模拟测试
+## 5. 本地与真机验证
 
-- 当无法在物理局域网下连接手机测试时，可在服务器运行状态下在另一个终端运行：
-  `node test-push.js`
-  该脚本会模拟并发推送三个音频并自动检验多线程下载、去重和 ID3 写入行为，可作为冒烟测试手段。
+- 单元测试：`internal/intercom/store_test.go`（存储/证书/过期/数量）、`internal/player/mpv_test.go`（版本解析）、`intercom_test.go`（忙碌拒绝、定时结束、打断、并发抢占、校验）、`internal/dlna/server_test.go`。
+- 不接手机时可直接打 HTTP API 验证（`/api/player/media` + `/api/player/control` 播本地 `/media/xxx`，再 `POST /api/intercom/send` 上传测试音频，用 `/api/state` 看 `mediaState.state`/`intercom.state`）。
+- 在 NAS 真机上验证 mpv 音频链路可用 `snd-aloop` 环回声卡抓包：`modprobe snd-aloop` → `POST /api/audio-device {"device":"alsa/plughw:CARD=Loopback,DEV=0"}` → `arecord -D plughw:CARD=Loopback,DEV=1 -f S16_LE -r 48000 -c 2 -t wav -d N out.wav` 播放/喊话 → `ffmpeg showspectrumpic` / `volumedetect` 分析。**测试后必须恢复原 audioDevice（bluetooth/3.5mm）、`POST /api/player/control stop`、SOAP `SetAVTransportURI` 清空当前媒体，并 `rmmod snd-aloop`**，避免影响用户。
+- 排查 headless 问题时注意 `mpv --no-terminal` 不会把 stderr 写进日志，journal 里只有 Go 自己打印的 `[Intercom]` / `[MPV]` 行与 bluealsa 调试输出（`journalctl -u dlna_tt --no-pager -o cat | grep -aiE 'intercom|\[MPV\]'`，需要 sudo）。

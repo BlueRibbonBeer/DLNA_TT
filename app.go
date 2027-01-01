@@ -20,6 +20,7 @@ import (
 	"dlna_tt/internal/applog"
 	"dlna_tt/internal/dlna"
 	"dlna_tt/internal/downloader"
+	"dlna_tt/internal/intercom"
 	"dlna_tt/internal/player"
 
 	"github.com/energye/systray"
@@ -46,11 +47,14 @@ type InitialState struct {
 	Volume             int                       `json:"volume"`
 	Muted              bool                      `json:"muted"`
 	SSDPError          string                    `json:"ssdpError,omitempty"`
-	AutoStart          bool                 `json:"autoStart"`
-	HasSubscribers     bool                 `json:"hasSubscribers"`
-	Headless           bool                 `json:"headless"`
-	AudioDevice        string               `json:"audioDevice,omitempty"`
-	AudioDevices       []player.AudioDevice `json:"audioDevices,omitempty"`
+	AutoStart          bool                      `json:"autoStart"`
+	HasSubscribers     bool                      `json:"hasSubscribers"`
+	Headless           bool                      `json:"headless"`
+	AudioDevice        string                    `json:"audioDevice,omitempty"`
+	AudioDevices       []player.AudioDevice      `json:"audioDevices,omitempty"`
+	Intercom           IntercomState             `json:"intercom"`
+	HTTPSPort          int                       `json:"httpsPort,omitempty"`
+	HTTPSError         string                    `json:"httpsError,omitempty"`
 }
 
 type SaveSettingsResult struct {
@@ -82,6 +86,9 @@ type App struct {
 	logBuf             *applog.RingBuffer
 	dl                 *downloader.Downloader
 	server             *dlna.Server
+	intercom           *intercomManager
+	httpsPort          int
+	httpsError         string
 }
 
 // NewApp creates a new App instance.
@@ -169,9 +176,17 @@ func (a *App) startup(ctx context.Context) {
 
 	a.server = dlna.NewServer(bindIP, deviceName, deviceUUID, a.dl, a)
 	a.registerWebRoutes(a.server, a.webAssets)
+	a.initIntercom()
 	if err := a.server.Start(); err != nil {
 		a.ssdpError = err.Error()
 		log.Printf("[App] SSDP startup warning: %v", err)
+	}
+	if port, err := a.startIntercomHTTPS(); err != nil {
+		a.httpsError = err.Error()
+		log.Printf("[App] HTTPS startup warning: %v", err)
+	} else {
+		a.httpsPort = port
+		log.Printf("[App] Voice broadcast (喊话) HTTPS ready: https://%s:%d/", a.server.GetIP(), port)
 	}
 
 	go a.startTray()
@@ -253,10 +268,23 @@ func (a *App) beforeClose(ctx context.Context) bool {
 
 func (a *App) shutdown(ctx context.Context) {
 	systray.Quit()
+	if a.intercom != nil {
+		a.intercom.close()
+	}
 	if a.server != nil {
 		a.server.Stop()
 	}
+	intercom.CleanupTempDir()
 }
+
+// intercomPlay is the desktop platform hook: playback happens in the Wails
+// window (and any open browser client) driven by the emitted "intercom-play" event.
+func (a *App) intercomPlay(clip *intercom.Clip, st IntercomState) error {
+	return nil
+}
+
+// intercomEnd is the desktop platform hook; clients duck/restore their own audio.
+func (a *App) intercomEnd(id string, interrupted bool) {}
 
 func (a *App) loadSettings() AppSettings {
 	raw, err := os.ReadFile(a.settingsPath)
@@ -296,6 +324,9 @@ func (a *App) GetInitialState() InitialState {
 		SSDPError:          a.ssdpError,
 		AutoStart:          isAutoStartEnabled(),
 		HasSubscribers:     a.server.HasSubscribers(),
+		Intercom:           a.GetIntercomState(),
+		HTTPSPort:          a.httpsPort,
+		HTTPSError:         a.httpsError,
 	}
 }
 

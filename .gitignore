@@ -5,6 +5,8 @@ frontend/wailsjs/
 downloads/
 downloads1/
 settings.json
+intercom-cert.pem
+intercom-key.pem
 .idea/
 .openidea/
 *.log

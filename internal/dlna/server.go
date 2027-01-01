@@ -2,6 +2,7 @@ package dlna
 
 import (
 	"bytes"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/xml"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 
 const (
 	DefaultPort       = 38200
+	DefaultHTTPSPort  = 38443
 	DefaultDeviceName = "DLNA TT"
 )
 
@@ -78,6 +80,9 @@ type Server struct {
 	downloader    *downloader.Downloader
 	ssdp          *SSDPServer
 	httpServer    *http.Server
+	httpsServer   *http.Server
+	httpsPort     int
+	mux           *http.ServeMux
 	emitter       EventEmitter
 	httpClient    *http.Client
 	extraRoutes   map[string]http.Handler
@@ -129,8 +134,7 @@ func (s *Server) RegisterRoute(pattern string, handler http.Handler) {
 	s.extraRoutes[pattern] = handler
 }
 
-// Start starts the HTTP server and SSDP discovery.
-func (s *Server) Start() error {
+func (s *Server) buildMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/description.xml", s.handleDescription)
 	mux.HandleFunc("/xml/AVTransport.xml", s.handleAVTransportXML)
@@ -146,11 +150,23 @@ func (s *Server) Start() error {
 	mux.HandleFunc("/media-cover", s.handleMediaCover)
 	mux.HandleFunc("/proxy", s.handleProxy)
 	s.mu.RLock()
-	extra := s.extraRoutes
+	extra := make(map[string]http.Handler, len(s.extraRoutes))
+	for pattern, handler := range s.extraRoutes {
+		extra[pattern] = handler
+	}
 	s.mu.RUnlock()
 	for pattern, handler := range extra {
 		mux.Handle(pattern, handler)
 	}
+	return mux
+}
+
+// Start starts the HTTP server and SSDP discovery.
+func (s *Server) Start() error {
+	mux := s.buildMux()
+	s.mu.Lock()
+	s.mux = mux
+	s.mu.Unlock()
 
 	s.httpServer = &http.Server{
 		Addr:    fmt.Sprintf("0.0.0.0:%d", s.port),
@@ -167,11 +183,74 @@ func (s *Server) Start() error {
 	return s.ssdp.Start(s.ip)
 }
 
+// StartHTTPS starts an additional TLS listener serving the same routes (Web UI,
+// API and UPnP). It is mainly used so that browsers on the LAN get a secure
+// context and may access the microphone for the intercom feature.
+// RegisterRoute must be called before Start/StartHTTPS. It returns once the
+// listener socket has been bound, or an error when the port is unavailable.
+func (s *Server) StartHTTPS(port int, cert tls.Certificate) error {
+	if port <= 0 {
+		port = DefaultHTTPSPort
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf("0.0.0.0:%d", port))
+	if err != nil {
+		return fmt.Errorf("HTTPS 端口 %d 监听失败: %w", port, err)
+	}
+	s.mu.Lock()
+	mux := s.mux
+	if mux == nil {
+		s.mu.Unlock()
+		_ = ln.Close()
+		return fmt.Errorf("HTTP 服务尚未启动，无法启动 HTTPS")
+	}
+	srv := &http.Server{
+		Addr:    fmt.Sprintf("0.0.0.0:%d", port),
+		Handler: mux,
+		TLSConfig: &tls.Config{
+			Certificates: []tls.Certificate{cert},
+			MinVersion:   tls.VersionTLS12,
+		},
+	}
+	s.httpsServer = srv
+	s.httpsPort = port
+	ip := s.ip
+	s.mu.Unlock()
+
+	tlsLn := tls.NewListener(ln, srv.TLSConfig)
+	go func() {
+		log.Printf("[HTTPS] Secure Web UI listening on https://%s:%d/", ip, port)
+		if err := srv.Serve(tlsLn); err != nil && err != http.ErrServerClosed {
+			log.Printf("[HTTPS] Server error: %v", err)
+		}
+	}()
+	return nil
+}
+
+// GetHTTPSPort returns the port of the HTTPS listener, or 0 when not started.
+func (s *Server) GetHTTPSPort() int {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.httpsPort
+}
+
+// GetProgress returns the last known playback position and duration.
+func (s *Server) GetProgress() PlayerProgress {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.progress
+}
+
 // Stop shuts down SSDP and HTTP servers.
 func (s *Server) Stop() {
 	s.ssdp.Stop()
 	if s.httpServer != nil {
 		_ = s.httpServer.Close()
+	}
+	s.mu.RLock()
+	httpsSrv := s.httpsServer
+	s.mu.RUnlock()
+	if httpsSrv != nil {
+		_ = httpsSrv.Close()
 	}
 }
 

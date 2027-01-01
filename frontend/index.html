@@ -22,6 +22,14 @@
 				<div class="switch-track"></div>
 				<span id="lbl-sync-play">同步播放</span>
 			</label>
+			<button id="btn-open-intercom" class="btn-header btn-header-intercom" type="button" title="语音喊话：录音并从音箱播放">
+				<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+					<path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+					<path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/>
+				</svg>
+				喊话
+				<span id="intercom-badge" class="intercom-badge hidden"></span>
+			</button>
 			<button id="btn-open-logs" class="btn-header" type="button">运行日志</button>
 			<button id="btn-open-settings" class="btn-header" type="button">设置</button>
 			<div id="win-controls" class="win-controls">
@@ -121,6 +129,48 @@
 			<div class="modal-footer">
 				<button id="btn-cancel-settings" type="button" class="btn btn-secondary">取消</button>
 				<button id="btn-save-settings" type="button" class="btn btn-primary">保存设置</button>
+			</div>
+		</div>
+	</div>
+
+	<!-- 语音喊话弹窗 -->
+	<div id="intercom-modal" class="modal-backdrop hidden">
+		<div class="modal-box intercom-box">
+			<div class="modal-header">
+				<h3 class="modal-title">语音喊话</h3>
+				<button id="btn-close-intercom" class="modal-close" type="button">&times;</button>
+			</div>
+			<div class="modal-body intercom-body">
+				<div id="intercom-banner" class="intercom-banner hidden">
+					<span class="intercom-pulse"></span>
+					<span id="intercom-banner-text">正在喊话中…</span>
+				</div>
+
+				<div id="intercom-unsupported" class="intercom-warn hidden"></div>
+
+				<p id="intercom-hint" class="intercom-hint">
+					按住下方按钮说话，松开立即从音箱播放；音乐会自动压低音量作为背景，喊话结束后恢复。单次最长 60 秒。
+				</p>
+
+				<div class="intercom-stage">
+					<button id="btn-ptt" type="button" class="ptt-btn" disabled>
+						<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+							<path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+							<path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v4M8 23h8"/>
+						</svg>
+						<span id="ptt-label">按住说话</span>
+					</button>
+					<div id="ptt-timer" class="ptt-timer">00:00 / 01:00</div>
+					<div class="ptt-meter"><div id="ptt-meter-fill" class="ptt-meter-fill"></div></div>
+				</div>
+
+				<div class="intercom-actions">
+					<button id="btn-intercom-cancel" type="button" class="btn btn-secondary btn-sm hidden">取消本次录音</button>
+				</div>
+			</div>
+			<div class="modal-footer intercom-footer">
+				<span class="intercom-footnote">录音仅在局域网内传输，不写入曲库，播放后自动清除</span>
+				<button id="btn-close-intercom-2" type="button" class="btn btn-secondary">关闭</button>
 			</div>
 		</div>
 	</div>
@@ -333,7 +383,16 @@
         ScanBluetooth: () => isWails ? Promise.resolve({ ok: false, devices: [] }) : fetch('/api/bluetooth/scan').then(r => r.json()),
         PairBluetooth: (mac) => isWails ? Promise.resolve({ ok: false }) : postJSON('/api/bluetooth/pair', { mac }),
         RemoteControl: (action, url, value) => isWails ? Promise.resolve({ ok: true }) : postJSON('/api/player/control', { action, url: url || '', value: value || 0 }),
-        HideToTray: () => isWails && window.go.main.App.HideToTray()
+        HideToTray: () => isWails && window.go.main.App.HideToTray(),
+        SendIntercom: (base64Data, mime, from, duration) => isWails
+            ? window.go.main.App.SendIntercom(base64Data, mime, from, duration)
+            : Promise.resolve({ ok: false, error: 'unsupported' }),
+        ReportIntercomFinished: (id) => isWails
+            ? window.go.main.App.ReportIntercomFinished(id)
+            : postJSON('/api/intercom/finished', { id }),
+        GetIntercomState: () => isWails
+            ? window.go.main.App.GetIntercomState()
+            : fetch('/api/intercom/state').then(r => r.json())
     };
 
     const AppAPI = () => Bridge;
@@ -938,7 +997,13 @@
         curEl.textContent = formatPlayerClock(cur);
         durEl.textContent = formatPlayerClock(dur);
 
-        const volPct = useLocal ? Math.round((audioEl.muted ? 0 : audioEl.volume) * 100) : (currentMuted ? 0 : currentVolume);
+        // 喊话压低音乐期间，音量条仍显示用户原本设定的音量而不是被压低的音量。
+        let shownLocalVol = audioEl.volume;
+        if (isIntercomDucking()) {
+            const duckedItem = ic.ducked.find(d => d.el === audioEl);
+            if (duckedItem) shownLocalVol = duckedItem.volume;
+        }
+        const volPct = useLocal ? Math.round((audioEl.muted ? 0 : shownLocalVol) * 100) : (currentMuted ? 0 : currentVolume);
         volEl.value = volPct;
         volEl.style.background = `linear-gradient(to right, #0d9488 ${volPct}%, #e2e8f0 ${volPct}%)`;
         const volPctEl = document.getElementById('cp-vol-pct');
@@ -1233,8 +1298,10 @@
         });
 
         el.addEventListener('volumechange', () => {
-            if (el === audioEl) updateCustomAudioUI();
-            if (!isElActive(el) || isDLNASeeking || !AppAPI()) return;
+            if (el === audioEl && !isIntercomDucking()) updateCustomAudioUI();
+            // While the intercom feature ducks the music, volume changes are
+            // internal and must not be reported back to DLNA / the user slider.
+            if (!isElActive(el) || isDLNASeeking || isIntercomDucking() || !AppAPI()) return;
             currentVolume = Math.round(el.volume * 100);
             currentMuted = !!el.muted;
             AppAPI().ReportPlayerVolumeChange(currentVolume, currentMuted);
@@ -1305,6 +1372,512 @@
         localStorage.setItem('sync_cast_play', this.checked);
     });
 
+    /* ===================== 语音喊话（录音 + 叠加播放） ===================== */
+    const INTERCOM_MAX_SECONDS = 60;
+    const intercomEls = {
+        modal: document.getElementById('intercom-modal'),
+        btnOpen: document.getElementById('btn-open-intercom'),
+        badge: document.getElementById('intercom-badge'),
+        banner: document.getElementById('intercom-banner'),
+        bannerText: document.getElementById('intercom-banner-text'),
+        hint: document.getElementById('intercom-hint'),
+        unsupported: document.getElementById('intercom-unsupported'),
+        ptt: document.getElementById('btn-ptt'),
+        pttLabel: document.getElementById('ptt-label'),
+        timer: document.getElementById('ptt-timer'),
+        meterFill: document.getElementById('ptt-meter-fill'),
+        cancelBtn: document.getElementById('btn-intercom-cancel')
+    };
+
+    let intercomServerState = { state: 'idle' };
+    let intercomHttpsPort = 0;
+    let intercomCurrentIp = '';
+
+    const ic = {
+        recording: false,
+        finalizing: false,
+        sending: false,
+        canceled: false,
+        stream: null,
+        recorder: null,
+        chunks: [],
+        startedAt: 0,
+        tickTimer: null,
+        autoStopTimer: null,
+        audioCtx: null,
+        analyser: null,
+        levelRaf: 0,
+        localAudio: null,
+        ducked: [],
+        ducking: false,
+        duckReleaseTimer: null
+    };
+
+    function isIntercomDucking() {
+        return ic.ducking;
+    }
+
+    // ---- 音乐压低（ducking）与恢复 ----
+    function duckMusicForIntercom() {
+        if (ic.duckReleaseTimer) {
+            clearTimeout(ic.duckReleaseTimer);
+            ic.duckReleaseTimer = null;
+        }
+        if (ic.ducked.length === 0) {
+            [audioEl, videoEl].forEach(el => {
+                if (!el.getAttribute('src') && !el.currentSrc) return;
+                ic.ducked.push({ el, volume: el.volume, muted: el.muted });
+            });
+        }
+        if (ic.ducked.length === 0) return;
+        ic.ducking = true;
+        ic.ducked.forEach(item => {
+            try {
+                item.el.volume = Math.max(0.02, Math.min(1, item.volume * 0.2));
+            } catch {}
+        });
+    }
+
+    function restoreMusicAfterIntercom() {
+        if (!ic.ducking) return;
+        ic.ducked.forEach(item => {
+            try {
+                item.el.volume = item.volume;
+                item.el.muted = item.muted;
+            } catch {}
+        });
+        ic.ducked = [];
+        // volumechange 事件异步派发，稍后再解除抑制锁，避免把恢复动作上报给 DLNA。
+        ic.duckReleaseTimer = setTimeout(() => {
+            ic.duckReleaseTimer = null;
+            ic.ducking = false;
+            updateCustomAudioUI();
+        }, 80);
+    }
+
+    function stopLocalIntercomAudio() {
+        if (ic.localAudio) {
+            const a = ic.localAudio;
+            ic.localAudio = null;
+            try {
+                a.pause();
+                a.removeAttribute('src');
+            } catch {}
+        }
+        restoreMusicAfterIntercom();
+    }
+
+    function playIntercomLocally(data) {
+        const base = isWails ? `http://127.0.0.1:${currentPort}` : window.location.origin;
+        const url = `${base}/api/intercom/audio?id=${encodeURIComponent(data.id)}`;
+        stopLocalIntercomAudio();
+        duckMusicForIntercom();
+        const a = new Audio(url);
+        const vol = Math.max(60, Math.min(100, currentVolume || 100));
+        a.volume = Math.max(0, Math.min(1, vol / 100));
+        a.muted = false;
+        let finished = false;
+        const finish = () => {
+            if (finished) return;
+            finished = true;
+            if (ic.localAudio === a) ic.localAudio = null;
+            restoreMusicAfterIntercom();
+            // 仅桌面版（非 headless）客户端回报“播放完成”，让服务端立即释放占用；
+            // NAS 模式由服务端定时器结束。
+            if (!isHeadless && AppAPI()) {
+                Promise.resolve(AppAPI().ReportIntercomFinished(data.id)).catch(() => {});
+            }
+        };
+        a.addEventListener('ended', finish);
+        a.addEventListener('error', finish);
+        ic.localAudio = a;
+        a.play().catch((e) => {
+            console.warn('[intercom] local playback failed:', e);
+            finish();
+        });
+    }
+
+    // ---- 录音能力检测与辅助 ----
+    function intercomSupported() {
+        return !!(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
+    }
+
+    function pickRecorderMime() {
+        if (!window.MediaRecorder || !MediaRecorder.isTypeSupported) return '';
+        const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'];
+        for (const c of candidates) {
+            try {
+                if (MediaRecorder.isTypeSupported(c)) return c;
+            } catch {}
+        }
+        return '';
+    }
+
+    function detectClientName() {
+        const ua = navigator.userAgent || '';
+        if (/iPhone|iPad|iPod/i.test(ua)) return 'iPhone';
+        if (/Android/i.test(ua)) return 'Android 手机';
+        if (/Windows/i.test(ua)) return 'Windows 电脑';
+        if (/Macintosh/i.test(ua)) return 'Mac 电脑';
+        if (/Linux/i.test(ua)) return 'Linux 设备';
+        return '网页客户端';
+    }
+
+    function blobToBase64(blob) {
+        return new Promise((resolve, reject) => {
+            const fr = new FileReader();
+            fr.onload = () => {
+                const s = String(fr.result || '');
+                const idx = s.indexOf(',');
+                resolve(idx >= 0 ? s.slice(idx + 1) : s);
+            };
+            fr.onerror = () => reject(fr.error || new Error('读取录音数据失败'));
+            fr.readAsDataURL(blob);
+        });
+    }
+
+    async function sendIntercomBlob(blob, mime, duration) {
+        const from = detectClientName();
+        if (isWails) {
+            const b64 = await blobToBase64(blob);
+            return await AppAPI().SendIntercom(b64, mime, from, duration);
+        }
+        const res = await fetch(`/api/intercom/send?from=${encodeURIComponent(from)}&duration=${encodeURIComponent(duration.toFixed(2))}`, {
+            method: 'POST',
+            headers: { 'Content-Type': mime },
+            body: blob
+        });
+        let data = null;
+        try {
+            data = await res.json();
+        } catch {}
+        return data || { ok: false, error: `HTTP ${res.status}` };
+    }
+
+    // ---- 麦克风电平 ----
+    function startMicMeter(stream) {
+        try {
+            const AC = window.AudioContext || window.webkitAudioContext;
+            if (!AC) return;
+            ic.audioCtx = new AC();
+            if (ic.audioCtx.state === 'suspended') ic.audioCtx.resume().catch(() => {});
+            const src = ic.audioCtx.createMediaStreamSource(stream);
+            ic.analyser = ic.audioCtx.createAnalyser();
+            ic.analyser.fftSize = 512;
+            ic.analyser.smoothingTimeConstant = 0.55;
+            src.connect(ic.analyser);
+            const buf = new Uint8Array(ic.analyser.fftSize);
+            const loop = () => {
+                if (!ic.analyser || !ic.recording) return;
+                ic.analyser.getByteTimeDomainData(buf);
+                let sum = 0;
+                for (let i = 0; i < buf.length; i++) {
+                    const v = (buf[i] - 128) / 128;
+                    sum += v * v;
+                }
+                const rms = Math.sqrt(sum / buf.length);
+                const pct = Math.max(0, Math.min(100, Math.round(rms * 260)));
+                if (intercomEls.meterFill) intercomEls.meterFill.style.width = pct + '%';
+                ic.levelRaf = requestAnimationFrame(loop);
+            };
+            loop();
+        } catch (e) {
+            // 电平表只是增强体验，失败时忽略
+        }
+    }
+
+    function stopMicMeter() {
+        if (ic.levelRaf) {
+            cancelAnimationFrame(ic.levelRaf);
+            ic.levelRaf = 0;
+        }
+        ic.analyser = null;
+        if (ic.audioCtx) {
+            try {
+                ic.audioCtx.close();
+            } catch {}
+            ic.audioCtx = null;
+        }
+        if (intercomEls.meterFill) intercomEls.meterFill.style.width = '0%';
+    }
+
+    function updateRecordingClock() {
+        if (!ic.recording || !intercomEls.timer) return;
+        const sec = Math.min(INTERCOM_MAX_SECONDS, (Date.now() - ic.startedAt) / 1000);
+        intercomEls.timer.textContent = `${formatPlayerClock(sec)} / ${formatPlayerClock(INTERCOM_MAX_SECONDS)}`;
+    }
+
+    // ---- 界面状态 ----
+    function updateIntercomUI() {
+        const busy = !!(intercomServerState && intercomServerState.state === 'playing');
+        const supported = intercomSupported();
+
+        if (intercomEls.badge) intercomEls.badge.classList.toggle('hidden', !busy);
+
+        const showBanner = busy || ic.recording || ic.sending;
+        intercomEls.banner.classList.toggle('hidden', !showBanner);
+        if (ic.recording) {
+            intercomEls.bannerText.textContent = '正在录音…松开按钮即发送';
+        } else if (ic.sending) {
+            intercomEls.bannerText.textContent = '正在发送录音…';
+        } else if (busy) {
+            intercomEls.bannerText.textContent = `正在喊话中：来自 ${intercomServerState.from || '局域网客户端'}，请稍候`;
+        }
+
+        // 录音中必须保持按钮可用以接收 pointerup（即使此时别人已开始喊话），
+        // 因此录制期间不禁用，发送时会由服务端返回“请稍候”。
+        intercomEls.ptt.disabled = !supported || ic.sending || (busy && !ic.recording);
+        intercomEls.ptt.classList.toggle('recording', ic.recording);
+        if (ic.recording) {
+            intercomEls.pttLabel.textContent = '松开 发送';
+        } else if (ic.sending) {
+            intercomEls.pttLabel.textContent = '正在发送…';
+        } else if (busy) {
+            intercomEls.pttLabel.textContent = '正在喊话中';
+        } else {
+            intercomEls.pttLabel.textContent = '按住说话';
+        }
+        intercomEls.cancelBtn.classList.toggle('hidden', !ic.recording);
+
+        if (!supported) {
+            let msg = '当前页面无法使用麦克风。';
+            if (!isWails && location.protocol === 'http:') {
+                const ip = intercomCurrentIp || location.hostname;
+                msg += intercomHttpsPort
+                    ? `浏览器仅允许在 HTTPS 或 localhost 下录音，请改用安全地址访问：https://${ip}:${intercomHttpsPort}/ （该证书为程序自签名，首次访问需点击“高级 → 继续访问”），打开后再点击“喊话”。`
+                    : '浏览器仅允许在 HTTPS 或 localhost 下录音，请检查 HTTPS 端口是否已被占用。';
+            } else {
+                msg += '请确认设备有麦克风，且已允许本应用/浏览器使用麦克风。';
+            }
+            intercomEls.unsupported.textContent = msg;
+            intercomEls.unsupported.classList.remove('hidden');
+        } else {
+            intercomEls.unsupported.classList.add('hidden');
+        }
+
+        if (!ic.recording && intercomEls.timer) {
+            intercomEls.timer.textContent = `00:00 / ${formatPlayerClock(INTERCOM_MAX_SECONDS)}`;
+        }
+    }
+
+    // ---- 录音流程 ----
+    async function startIntercomRecording() {
+        if (ic.recording || ic.finalizing || ic.sending) return;
+        if (!intercomSupported()) {
+            updateIntercomUI();
+            return;
+        }
+        if (intercomServerState && intercomServerState.state === 'playing') {
+            showToast('请稍候', '正在喊话中，请等待当前喊话结束');
+            return;
+        }
+        ic.canceled = false;
+        let stream;
+        try {
+            stream = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+                video: false
+            });
+        } catch (e) {
+            const name = e && e.name;
+            let msg = '无法访问麦克风';
+            if (name === 'NotAllowedError' || name === 'SecurityError') {
+                msg = '麦克风权限被拒绝，请在浏览器或系统隐私设置中允许本页面使用麦克风';
+            } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+                msg = '未检测到可用的麦克风设备';
+            } else if (name === 'NotReadableError') {
+                msg = '麦克风正被其他程序占用';
+            }
+            showToast('无法录音', msg);
+            return;
+        }
+        // 权限弹窗期间可能已发生状态变化
+        if (ic.recording || ic.finalizing || ic.sending) {
+            stream.getTracks().forEach(t => t.stop());
+            return;
+        }
+
+        const preferredMime = pickRecorderMime();
+        let recorder = null;
+        try {
+            recorder = preferredMime
+                ? new MediaRecorder(stream, { mimeType: preferredMime, audioBitsPerSecond: 64000 })
+                : new MediaRecorder(stream);
+        } catch (e) {
+            try {
+                recorder = new MediaRecorder(stream);
+            } catch (e2) {
+                stream.getTracks().forEach(t => t.stop());
+                showToast('无法录音', '当前浏览器不支持录音编码（MediaRecorder）');
+                return;
+            }
+        }
+
+        ic.stream = stream;
+        ic.recorder = recorder;
+        ic.chunks = [];
+        ic.startedAt = Date.now();
+        ic.recording = true;
+
+        recorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) ic.chunks.push(ev.data);
+        };
+        recorder.onstop = () => {
+            finalizeIntercomRecording().catch(() => {});
+        };
+        recorder.onerror = () => {
+            if (ic.recording) stopIntercomRecording(true);
+        };
+
+        try {
+            recorder.start(250);
+        } catch (e) {
+            ic.recording = false;
+            ic.recorder = null;
+            try {
+                stream.getTracks().forEach(t => t.stop());
+            } catch {}
+            ic.stream = null;
+            showToast('无法录音', '启动录音失败：' + ((e && e.message) || '未知错误'));
+            updateIntercomUI();
+            return;
+        }
+
+        startMicMeter(stream);
+        ic.tickTimer = setInterval(updateRecordingClock, 100);
+        ic.autoStopTimer = setTimeout(() => {
+            if (ic.recording) stopIntercomRecording(false);
+        }, INTERCOM_MAX_SECONDS * 1000);
+        updateIntercomUI();
+    }
+
+    function stopIntercomRecording(canceled) {
+        if (!ic.recording) return;
+        ic.canceled = !!canceled;
+        ic.recording = false;
+        if (ic.tickTimer) {
+            clearInterval(ic.tickTimer);
+            ic.tickTimer = null;
+        }
+        if (ic.autoStopTimer) {
+            clearTimeout(ic.autoStopTimer);
+            ic.autoStopTimer = null;
+        }
+        stopMicMeter();
+        try {
+            if (ic.recorder && ic.recorder.state !== 'inactive') ic.recorder.stop();
+        } catch {}
+        if (ic.stream) {
+            try {
+                ic.stream.getTracks().forEach(t => t.stop());
+            } catch {}
+            ic.stream = null;
+        }
+        updateIntercomUI();
+    }
+
+    async function finalizeIntercomRecording() {
+        if (ic.finalizing) return;
+        ic.finalizing = true;
+        try {
+            const durMs = Date.now() - ic.startedAt;
+            const chunks = ic.chunks;
+            ic.chunks = [];
+            const recorder = ic.recorder;
+            ic.recorder = null;
+            if (ic.canceled) {
+                updateIntercomUI();
+                return;
+            }
+            const mime = (recorder && recorder.mimeType) || 'audio/webm';
+            const blob = new Blob(chunks, { type: mime });
+            if (durMs < 350 || blob.size < 300) {
+                showToast('说话时间太短', '请按住按钮说话，说完再松开');
+                return;
+            }
+            const duration = Math.min(INTERCOM_MAX_SECONDS, Math.max(0.1, durMs / 1000));
+            ic.sending = true;
+            updateIntercomUI();
+            try {
+                const res = await sendIntercomBlob(blob, mime, duration);
+                if (!res || !res.ok) {
+                    if (res && res.busy) {
+                        showToast('请稍候', '正在喊话中，请等待当前喊话结束后再试');
+                    } else {
+                        showToast('喊话发送失败', (res && res.error) || '未知错误');
+                    }
+                } else {
+                    showToast('喊话已发送', `${duration.toFixed(1)} 秒，正在从音箱播放`);
+                }
+            } catch (e) {
+                showToast('喊话发送失败', (e && e.message) || '网络错误');
+            } finally {
+                ic.sending = false;
+            }
+        } finally {
+            ic.finalizing = false;
+            updateIntercomUI();
+        }
+    }
+
+    // ---- 喊话弹窗与按住说话交互 ----
+    function openIntercomModal() {
+        intercomEls.modal.classList.remove('hidden');
+        updateIntercomUI();
+        if (AppAPI() && AppAPI().GetIntercomState) {
+            Promise.resolve(AppAPI().GetIntercomState()).then(st => {
+                if (st && st.state) {
+                    intercomServerState = st;
+                    updateIntercomUI();
+                }
+            }).catch(() => {});
+        }
+    }
+
+    function closeIntercomModal() {
+        if (ic.recording) stopIntercomRecording(true);
+        intercomEls.modal.classList.add('hidden');
+    }
+
+    intercomEls.btnOpen.addEventListener('click', openIntercomModal);
+    document.getElementById('btn-close-intercom').addEventListener('click', closeIntercomModal);
+    document.getElementById('btn-close-intercom-2').addEventListener('click', closeIntercomModal);
+    intercomEls.modal.addEventListener('click', (e) => {
+        if (e.target === intercomEls.modal) closeIntercomModal();
+    });
+    intercomEls.cancelBtn.addEventListener('click', () => stopIntercomRecording(true));
+
+    intercomEls.ptt.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        e.preventDefault();
+        try {
+            intercomEls.ptt.setPointerCapture(e.pointerId);
+        } catch {}
+        startIntercomRecording();
+    });
+    const pttRelease = (e) => {
+        if (e) e.preventDefault();
+        if (ic.recording) stopIntercomRecording(false);
+    };
+    intercomEls.ptt.addEventListener('pointerup', pttRelease);
+    intercomEls.ptt.addEventListener('pointercancel', pttRelease);
+    intercomEls.ptt.addEventListener('lostpointercapture', () => {
+        if (ic.recording) stopIntercomRecording(false);
+    });
+    intercomEls.ptt.addEventListener('contextmenu', (e) => e.preventDefault());
+    intercomEls.ptt.addEventListener('keydown', (e) => {
+        if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) {
+            e.preventDefault();
+            startIntercomRecording();
+        }
+    });
+    intercomEls.ptt.addEventListener('keyup', (e) => {
+        if (e.key === ' ' || e.key === 'Enter') {
+            e.preventDefault();
+            if (ic.recording) stopIntercomRecording(false);
+        }
+    });
+
     function bindBackendEvents() {
         const handlers = {};
         const register = (evt, fn) => {
@@ -1347,6 +1920,23 @@
         });
         register('audio-device', (dev) => {
             currentAudioDevice = dev || '';
+        });
+        register('intercom-state', (st) => {
+            intercomServerState = (st && st.state) ? st : { state: 'idle' };
+            updateIntercomUI();
+        });
+        register('intercom-play', (data) => {
+            if (!data || !data.id) return;
+            const from = data.from || '局域网客户端';
+            const durTxt = data.duration ? ` · ${Math.max(1, Math.ceil(data.duration))} 秒` : '';
+            showToast('语音喊话', `来自 ${from}${durTxt}`);
+            // 桌面版窗口始终本地播放；NAS 模式仅当开启“本机出声”时浏览器同步播放，
+            // 否则只由 NAS 上的 mpv 从音箱播放。
+            const shouldPlayLocal = !isHeadless || chkSync.checked;
+            if (shouldPlayLocal) playIntercomLocally(data);
+        });
+        register('intercom-end', (data) => {
+            if (data && data.interrupted) stopLocalIntercomAudio();
         });
         register('play-now', (data) => {
             if (!data || !data.url) return;
@@ -1493,6 +2083,10 @@
                 defaultDeviceName: state.defaultDeviceName || 'DLNA TT',
                 autoStart: !!state.autoStart
             };
+            intercomHttpsPort = state.httpsPort || 0;
+            intercomCurrentIp = state.currentIp || '';
+            intercomServerState = (state.intercom && state.intercom.state) ? state.intercom : { state: 'idle' };
+            updateIntercomUI();
         }
     }
 

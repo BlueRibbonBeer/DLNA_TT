@@ -15,12 +15,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"dlna_tt/internal/applog"
 	"dlna_tt/internal/dlna"
 	"dlna_tt/internal/downloader"
+	"dlna_tt/internal/intercom"
 	"dlna_tt/internal/player"
 )
 
@@ -53,6 +55,9 @@ type InitialState struct {
 	Headless           bool                      `json:"headless"`
 	AudioDevice        string                    `json:"audioDevice,omitempty"`
 	AudioDevices       []player.AudioDevice      `json:"audioDevices,omitempty"`
+	Intercom           IntercomState             `json:"intercom"`
+	HTTPSPort          int                       `json:"httpsPort,omitempty"`
+	HTTPSError         string                    `json:"httpsError,omitempty"`
 }
 
 type SaveSettingsResult struct {
@@ -74,6 +79,13 @@ type App struct {
 	server             *dlna.Server
 	mpv                *player.MPVPlayer
 	audioDevice        string
+
+	intercom   *intercomManager
+	httpsPort  int
+	httpsError string
+	icMu       sync.Mutex
+	icSnap     intercomSnapshot
+	icPath     string
 }
 
 func resolveBaseDir() string {
@@ -165,6 +177,7 @@ func main() {
 
 	app.server = dlna.NewServer(bindIP, deviceName, deviceUUID, app.dl, app)
 	app.registerWebRoutes(app.server, assets)
+	app.initIntercom()
 
 	vol, muted := app.server.GetVolume()
 	app.mpv = player.NewMPVPlayer(audioDev, vol, muted, player.Callbacks{
@@ -190,6 +203,13 @@ func main() {
 		app.ssdpError = err.Error()
 		log.Printf("[Headless] SSDP startup warning: %v", err)
 	}
+	if port, err := app.startIntercomHTTPS(); err != nil {
+		app.httpsError = err.Error()
+		log.Printf("[Headless] HTTPS startup warning: %v", err)
+	} else {
+		app.httpsPort = port
+		log.Printf("[Headless] Secure Web UI (麦克风喊话): https://%s:%d/", app.server.GetIP(), port)
+	}
 
 	log.Printf("[Headless] DLNA_TT running! Web UI: http://%s:%d/ | Audio: %q", app.server.GetIP(), app.server.GetPort(), app.audioDevice)
 
@@ -202,6 +222,10 @@ func main() {
 
 	close(stopWatchdog)
 	log.Println("[Headless] Shutting down...")
+	if app.intercom != nil {
+		app.intercom.close()
+	}
+	intercom.CleanupTempDir()
 	if app.mpv != nil {
 		app.mpv.StopProcess()
 	}
@@ -211,6 +235,10 @@ func main() {
 }
 
 func (a *App) Emit(eventName string, data ...interface{}) {
+	// A user/phone media command always wins over an active intercom broadcast.
+	if a.intercom != nil && isMediaControlEvent(eventName) && a.intercom.isActive() {
+		a.intercom.interrupt()
+	}
 	if a.mpv != nil {
 		switch eventName {
 		case "play-now":
@@ -305,6 +333,9 @@ func (a *App) GetInitialState() InitialState {
 		Headless:           true,
 		AudioDevice:        a.audioDevice,
 		AudioDevices:       player.ListAudioDevices(),
+		Intercom:           a.GetIntercomState(),
+		HTTPSPort:          a.httpsPort,
+		HTTPSError:         a.httpsError,
 	}
 }
 
@@ -567,6 +598,12 @@ func (a *App) PairAndSwitchBluetooth(mac string) (string, error) {
 func (a *App) RemoteControl(action, url string, value float64) error {
 	if a.mpv == nil {
 		return errors.New("mpv 播放器未启动")
+	}
+	// Web UI remote-control commands bypass Emit(), so they must interrupt an
+	// active intercom broadcast here as well (user commands always win).
+	switch action {
+	case "play-url", "play", "pause", "stop", "seek":
+		a.interruptIntercomForControl()
 	}
 	switch action {
 	case "play-url":
