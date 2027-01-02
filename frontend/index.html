@@ -171,6 +171,20 @@
 				<div class="intercom-actions">
 					<button id="btn-intercom-cancel" type="button" class="btn btn-secondary btn-sm hidden">取消本次录音</button>
 				</div>
+
+				<div style="border-top:1px solid #e2e8f0;padding-top:12px;margin-top:4px;">
+					<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">
+						<label class="form-label" style="margin:0;">文字喊话（语音合成播报）</label>
+						<select id="tts-voice-select" class="form-input" style="flex:0 1 auto;padding:4px 8px;font-size:12px;">
+							<option value="zh-CN-XiaoxiaoNeural">晓晓 (女声 · 自然亲切)</option>
+						</select>
+					</div>
+					<div class="btn-row">
+						<input id="tts-text-input" type="text" maxlength="500" class="form-input" placeholder="输入要播报的文字，例如：吃饭啦，请下楼">
+						<button id="btn-tts-send" type="button" class="btn btn-primary">播报</button>
+					</div>
+					<p class="form-hint">支持普通 HTTP 直接发送，无需麦克风权限；播放时同样自动压低背景音乐。</p>
+				</div>
 			</div>
 			<div class="modal-footer intercom-footer">
 				<span class="intercom-footnote">录音仅在局域网内传输，不写入曲库，播放后自动清除</span>
@@ -396,7 +410,13 @@
             : postJSON('/api/intercom/finished', { id }),
         GetIntercomState: () => isWails
             ? window.go.main.App.GetIntercomState()
-            : fetch('/api/intercom/state').then(r => r.json())
+            : fetch('/api/intercom/state').then(r => r.json()),
+        GetTTSVoices: () => isWails
+            ? Promise.resolve([])
+            : fetch('/api/intercom/voices').then(r => r.json()),
+        SendIntercomTTS: (text, voice, from) => isWails
+            ? window.go.main.App.SendIntercomTTS(text, voice, from)
+            : postJSON('/api/intercom/tts', { text, voice, from })
     };
 
     const AppAPI = () => Bridge;
@@ -1854,9 +1874,79 @@
     }
 
     // ---- 喊话弹窗与按住说话交互 ----
+    const ttsVoiceSelect = document.getElementById('tts-voice-select');
+    const ttsTextInput = document.getElementById('tts-text-input');
+    const btnTtsSend = document.getElementById('btn-tts-send');
+    let ttsVoicesLoaded = false;
+
+    async function loadTTSVoices() {
+        if (ttsVoicesLoaded || !ttsVoiceSelect || !AppAPI() || !AppAPI().GetTTSVoices) return;
+        try {
+            const list = await AppAPI().GetTTSVoices();
+            if (Array.isArray(list) && list.length > 0) {
+                const saved = localStorage.getItem('tts_voice') || 'zh-CN-XiaoxiaoNeural';
+                ttsVoiceSelect.innerHTML = list.map(v =>
+                    `<option value="${escapeHtml(v.id)}" ${v.id === saved ? 'selected' : ''}>${escapeHtml(v.label)}</option>`
+                ).join('');
+                ttsVoicesLoaded = true;
+            }
+        } catch {}
+    }
+
+    if (ttsVoiceSelect) {
+        ttsVoiceSelect.addEventListener('change', () => {
+            localStorage.setItem('tts_voice', ttsVoiceSelect.value);
+        });
+    }
+
+    async function submitIntercomTTS() {
+        if (!ttsTextInput || !btnTtsSend || !AppAPI() || !AppAPI().SendIntercomTTS) return;
+        const text = ttsTextInput.value.trim();
+        if (!text) {
+            showToast('请输入文字', '喊话内容不能为空');
+            ttsTextInput.focus();
+            return;
+        }
+        const voice = ttsVoiceSelect ? ttsVoiceSelect.value : 'zh-CN-XiaoxiaoNeural';
+        const from = isWails ? '桌面端文字' : (navigator.platform ? `网页文字 (${navigator.platform})` : '网页文字');
+        btnTtsSend.disabled = true;
+        btnTtsSend.textContent = '合成中...';
+        try {
+            const res = await AppAPI().SendIntercomTTS(text, voice, from);
+            if (!res || !res.ok) {
+                if (res && res.busy) {
+                    showToast('请稍候', '正在喊话中，请等待当前喊话结束后再试');
+                } else {
+                    showToast('文字播报失败', (res && res.error) || '合成或播放失败');
+                }
+            } else {
+                ttsTextInput.value = '';
+                showToast('文字播报已发送', '正在从音箱播放');
+            }
+        } catch (e) {
+            showToast('文字播报失败', (e && e.message) || '网络错误');
+        } finally {
+            btnTtsSend.disabled = false;
+            btnTtsSend.textContent = '播报';
+        }
+    }
+
+    if (btnTtsSend) {
+        btnTtsSend.addEventListener('click', submitIntercomTTS);
+    }
+    if (ttsTextInput) {
+        ttsTextInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault();
+                submitIntercomTTS();
+            }
+        });
+    }
+
     function openIntercomModal() {
         intercomEls.modal.classList.remove('hidden');
         updateIntercomUI();
+        loadTTSVoices();
         if (AppAPI() && AppAPI().GetIntercomState) {
             Promise.resolve(AppAPI().GetIntercomState()).then(st => {
                 if (st && st.state) {

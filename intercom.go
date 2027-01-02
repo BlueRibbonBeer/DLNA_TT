@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/base64"
 	"log"
 	"path/filepath"
@@ -251,6 +252,23 @@ func (a *App) sendIntercomRaw(mime, from string, data []byte, duration float64) 
 		return IntercomSendResult{OK: false, Error: "喊话服务尚未初始化"}
 	}
 	return a.intercom.send(mime, from, data, duration)
+}
+
+// SendIntercomTTS synthesizes text to speech via Edge TTS and plays it as an intercom clip.
+func (a *App) SendIntercomTTS(text, voice, from string) IntercomSendResult {
+	if a.intercom == nil {
+		return IntercomSendResult{OK: false, Error: "喊话服务尚未初始化"}
+	}
+	if a.intercom.isActive() {
+		return IntercomSendResult{OK: false, Busy: true, Error: "正在喊话中，请稍候"}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	mp3Data, dur, err := intercom.SynthesizeEdgeTTS(ctx, text, voice)
+	if err != nil {
+		return IntercomSendResult{OK: false, Error: err.Error()}
+	}
+	return a.intercom.send("audio/mpeg", from, mp3Data, dur)
 }
 
 // ReportIntercomFinished lets a desktop client report that local intercom

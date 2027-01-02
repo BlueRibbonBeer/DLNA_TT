@@ -316,6 +316,36 @@ func (a *App) registerWebRoutes(srv *dlna.Server, assets embed.FS) {
 	srv.RegisterRoute("/api/intercom/state", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, a.GetIntercomState())
 	}))
+	srv.RegisterRoute("/api/intercom/voices", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, intercom.SupportedTTSVoices)
+	}))
+	srv.RegisterRoute("/api/intercom/tts", http.HandlerFunc(a.handleIntercomTTS))
+}
+
+func (a *App) handleIntercomTTS(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, IntercomSendResult{OK: false, Error: "仅支持 POST"})
+		return
+	}
+	var body struct {
+		Text  string `json:"text"`
+		Voice string `json:"voice"`
+		From  string `json:"from"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 8192)).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, IntercomSendResult{OK: false, Error: "请求参数格式错误"})
+		return
+	}
+	res := a.SendIntercomTTS(body.Text, body.Voice, body.From)
+	status := http.StatusOK
+	if !res.OK {
+		if res.Busy {
+			status = http.StatusConflict
+		} else {
+			status = http.StatusBadRequest
+		}
+	}
+	writeJSON(w, status, res)
 }
 
 // handleIntercomSend accepts a raw audio upload: POST /api/intercom/send?from=<name>&duration=<sec>
